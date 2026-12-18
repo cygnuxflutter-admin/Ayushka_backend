@@ -802,14 +802,36 @@ class MilkService {
    * @param {string} params.startDate YYYY-MM-DD
    * @param {string} params.endDate YYYY-MM-DD
    * @param {string} [params.cowId] Optional single cow filter
-   * @param {string} [params.shedId] Optional shed filter
+   * @param {string} [params.shedId] Optional shed ID filter
+   * @param {string} [params.shedNumber] Optional shed number filter
    * @param {boolean} [params.includeAllCows] Whether to include cows without records in range
    */
   async getMilkProductionMatrix(params = {}) {
-    const { gaushalaId, startDate, endDate, cowId, shedId, includeAllCows } = params;
+    const { gaushalaId, startDate, endDate, cowId, shedId, shedNumber, includeAllCows } = params;
 
     if (!gaushalaId || !mongoose.isValidObjectId(gaushalaId)) {
       throw new AppError('Valid gaushalaId is required', 400);
+    }
+
+    // Resolve effective shedId if shedNumber is provided
+    let effectiveShedId = shedId && mongoose.isValidObjectId(shedId) ? shedId : null;
+    let shedNotFound = false;
+
+    if (shedNumber && typeof shedNumber === 'string' && shedNumber.trim()) {
+      const escapedShedNum = shedNumber.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const shedFilter = {
+        gaushalaId,
+        shedNumber: new RegExp(`^${escapedShedNum}$`, 'i'),
+      };
+      if (effectiveShedId) {
+        shedFilter._id = effectiveShedId;
+      }
+      const matchedShed = await Shed.findOne(shedFilter).select('_id').lean();
+      if (!matchedShed) {
+        shedNotFound = true;
+      } else {
+        effectiveShedId = matchedShed._id.toString();
+      }
     }
 
     // 1. Generate full list of calendar dates between startDate and endDate
@@ -885,12 +907,18 @@ class MilkService {
 
     // 4. Resolve cows to display
     let cows = [];
-    if (cowId && mongoose.isValidObjectId(cowId)) {
-      const singleCow = await Cow.findOne({
+    if (shedNotFound) {
+      cows = [];
+    } else if (cowId && mongoose.isValidObjectId(cowId)) {
+      const singleCowQuery = {
         _id: cowId,
         gaushala_id: gaushalaId,
         isDelete: { $ne: true },
-      })
+      };
+      if (effectiveShedId) {
+        singleCowQuery.shed_id = effectiveShedId;
+      }
+      const singleCow = await Cow.findOne(singleCowQuery)
         .select('tag_id calf_name shed_id isFemale breedingStatus avatarUrl')
         .populate('shed_id', 'shedNumber')
         .lean();
@@ -900,8 +928,8 @@ class MilkService {
         gaushala_id: gaushalaId,
         isDelete: { $ne: true },
       };
-      if (shedId && mongoose.isValidObjectId(shedId)) {
-        cowQuery.shed_id = shedId;
+      if (effectiveShedId) {
+        cowQuery.shed_id = effectiveShedId;
       }
       cows = await Cow.find(cowQuery)
         .select('tag_id calf_name shed_id isFemale breedingStatus avatarUrl')
@@ -913,8 +941,8 @@ class MilkService {
         _id: { $in: Array.from(recordedCowIdSet).map((id) => new mongoose.Types.ObjectId(id)) },
         isDelete: { $ne: true },
       };
-      if (shedId && mongoose.isValidObjectId(shedId)) {
-        cowQuery.shed_id = shedId;
+      if (effectiveShedId) {
+        cowQuery.shed_id = effectiveShedId;
       }
       cows = await Cow.find(cowQuery)
         .select('tag_id calf_name shed_id isFemale breedingStatus avatarUrl')
@@ -924,7 +952,7 @@ class MilkService {
       // Ensure any cow IDs in records that may not have matched cowQuery are still preserved
       const foundIds = new Set(cows.map((c) => c._id.toString()));
       for (const cId of recordedCowIdSet) {
-        if (!foundIds.has(cId) && (!shedId || shedId === 'null')) {
+        if (!foundIds.has(cId) && !effectiveShedId) {
           cows.push({
             _id: cId,
             tag_id: `ID_${cId.slice(-4)}`,

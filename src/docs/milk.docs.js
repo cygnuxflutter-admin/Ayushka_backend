@@ -30,6 +30,8 @@ const milkPaths = {
         { name: 'gaushalaId', in: 'query', required: false, schema: { type: 'string' }, description: 'Gaushala ID (auto-resolved from token for non-superadmins)' },
         { name: 'cowId', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional cow ID filter' },
         { name: 'shedId', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed ID filter' },
+        { name: 'shedNumber', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed number filter (returns all cows if omitted)' },
+        { name: 'shedNumber', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed number filter (returns all cows if omitted)' },
         { name: 'includeAllCows', in: 'query', required: false, schema: { type: 'boolean', default: false }, description: 'Include all cows in gaushala even if 0 milk records' },
         { name: 'format', in: 'query', required: false, schema: { type: 'string', enum: ['json', 'excel'] }, description: 'Set to excel to download .xlsx directly' },
       ],
@@ -51,6 +53,8 @@ const milkPaths = {
         { name: 'gaushalaId', in: 'query', required: false, schema: { type: 'string' }, description: 'Gaushala ID' },
         { name: 'cowId', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional cow ID filter' },
         { name: 'shedId', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed ID filter' },
+        { name: 'shedNumber', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed number filter (returns all cows if omitted)' },
+        { name: 'shedNumber', in: 'query', required: false, schema: { type: 'string' }, description: 'Optional shed number filter (returns all cows if omitted)' },
       ],
       responses: {
         '200': { description: 'Excel spreadsheet buffer downloaded successfully' },

@@ -8,6 +8,8 @@ const router = express.Router();
 
 // Read endpoints (Parent: /api/v1/cows)
 router.get('/', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCows);
+router.get('/pregnant-report', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCowPregnantReport);
+router.get('/pregnant-report/export-excel', checkPermission('COW', 'COW_LIST', 'view'), cowController.exportCowPregnantReportExcel);
 router.get('/export-excel', checkPermission('COW', 'COW_LIST', 'view'), cowController.exportCowsExcel);
 
 router.get('/import-template', cowController.downloadImportTemplate);

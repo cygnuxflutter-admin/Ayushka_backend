@@ -1843,6 +1843,390 @@ const getCowShedHistory = async (cowId, queryParams = {}) => {
   });
 };
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const formatDisplayDateDDMMYYYY = (yyyyMmDd) => {
+  if (!yyyyMmDd || typeof yyyyMmDd !== 'string') return '';
+  const parts = yyyyMmDd.trim().split('-');
+  if (parts.length !== 3) return yyyyMmDd;
+  return `${parts[2]}-${parts[1]}-${parts[0]}`;
+};
+
+/**
+ * Get shed-wise cow report by type with last pregnant time (YY-MM-DD).
+ *
+ * @param {Object} params
+ * @param {string} params.gaushalaId
+ * @param {string} [params.typeId]
+ * @param {string} [params.typeName]
+ * @param {string} [params.shedId]
+ * @param {string} [params.shedNumber]
+ * @param {string} [params.date] Reference date (YYYY-MM-DD), defaults to today
+ */
+const getCowPregnantReport = async ({
+  gaushalaId,
+  typeId = null,
+  typeName = null,
+  shedId = null,
+  shedNumber = null,
+  date = null,
+} = {}) => {
+  if (!gaushalaId || !mongoose.Types.ObjectId.isValid(gaushalaId)) {
+    throw new AppError('Valid gaushalaId is required', 400);
+  }
+
+  const referenceDateStr =
+    date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
+      ? date.trim()
+      : new Date().toISOString().split('T')[0];
+
+  const referenceDate = new Date(`${referenceDateStr}T00:00:00.000Z`);
+
+  const gaushala = await Gaushala.findById(gaushalaId).select('gaushalaName').lean();
+  if (!gaushala) {
+    throw new AppError('Gaushala not found', 404);
+  }
+
+  // Resolve Shed filter
+  let effectiveShedId = shedId && mongoose.Types.ObjectId.isValid(shedId) ? shedId : null;
+  let resolvedShed = null;
+  let shedNotFound = false;
+
+  if (shedNumber && typeof shedNumber === 'string' && shedNumber.trim()) {
+    const shedFilter = {
+      gaushalaId,
+      shedNumber: new RegExp(`^${escapeRegex(shedNumber.trim())}$`, 'i'),
+    };
+    if (effectiveShedId) {
+      shedFilter._id = effectiveShedId;
+    }
+    resolvedShed = await Shed.findOne(shedFilter).select('_id shedName shedNumber').lean();
+    if (!resolvedShed) {
+      shedNotFound = true;
+    } else {
+      effectiveShedId = resolvedShed._id.toString();
+    }
+  } else if (effectiveShedId) {
+    resolvedShed = await Shed.findOne({ _id: effectiveShedId, gaushalaId })
+      .select('_id shedName shedNumber')
+      .lean();
+    if (!resolvedShed) {
+      shedNotFound = true;
+    }
+  }
+
+  // Resolve Type filter
+  let effectiveTypeId = typeId && mongoose.Types.ObjectId.isValid(typeId) ? typeId : null;
+  let resolvedType = null;
+  let typeNotFound = false;
+
+  if (!effectiveTypeId && typeName && typeof typeName === 'string' && typeName.trim()) {
+    resolvedType = await Type.findOne({
+      gaushalaId,
+      typeName: new RegExp(`^${escapeRegex(typeName.trim())}$`, 'i'),
+    })
+      .select('_id typeName')
+      .lean();
+    if (!resolvedType) {
+      typeNotFound = true;
+    } else {
+      effectiveTypeId = resolvedType._id.toString();
+    }
+  } else if (effectiveTypeId) {
+    resolvedType = await Type.findById(effectiveTypeId).select('_id typeName').lean();
+  }
+
+  if (shedNotFound || typeNotFound) {
+    return {
+      gaushalaId,
+      gaushalaName: gaushala.gaushalaName || '',
+      date: referenceDateStr,
+      displayDate: formatDisplayDateDDMMYYYY(referenceDateStr),
+      filters: {
+        type: resolvedType,
+        shed: resolvedShed,
+      },
+      totalCows: 0,
+      sheds: [],
+      rows: [],
+    };
+  }
+
+  const cowQuery = {
+    gaushala_id: gaushalaId,
+    isFemale: true,
+    isDelete: { $ne: true },
+    isDied: { $ne: true },
+  };
+  if (effectiveShedId) {
+    cowQuery.shed_id = effectiveShedId;
+  }
+  if (effectiveTypeId) {
+    cowQuery.type = effectiveTypeId;
+  }
+
+  const cows = await Cow.find(cowQuery)
+    .select('tag_id calf_name type shed_id breedingStatus')
+    .populate('type', 'typeName')
+    .populate('shed_id', 'shedName shedNumber')
+    .lean();
+
+  const cowIds = cows.map((c) => c._id);
+  const matings = cowIds.length
+    ? await CowMating.find({
+        gaushalaId,
+        cowId: { $in: cowIds },
+        isDeleted: false,
+      })
+        .select('cowId matingDate status pdResult createdAt')
+        .sort({ matingDate: -1, createdAt: -1 })
+        .lean()
+    : [];
+
+  const matingsByCow = new Map();
+  for (const m of matings) {
+    const key = m.cowId.toString();
+    if (!matingsByCow.has(key)) {
+      matingsByCow.set(key, []);
+    }
+    matingsByCow.get(key).push(m);
+  }
+
+  const rawRows = cows.map((cow) => {
+    const cowMatings = matingsByCow.get(cow._id.toString()) || [];
+    const pregnantMating =
+      cowMatings.find((m) => m.status === 'PREGNANT' || m.pdResult === 'POSITIVE') ||
+      cowMatings[0] ||
+      null;
+
+    const pregDate = pregnantMating?.matingDate || '';
+    const pregTime = pregDate ? calculateDiffYYMMDD(pregDate, referenceDate) : '';
+
+    return {
+      cowId: cow._id,
+      tag_id: cow.tag_id || '',
+      cattleId: cow.tag_id || '',
+      calf_name: cow.calf_name || '',
+      type: cow.type
+        ? { _id: cow.type._id, typeName: cow.type.typeName || '' }
+        : null,
+      shed: cow.shed_id
+        ? {
+            _id: cow.shed_id._id,
+            shedName: cow.shed_id.shedName || '',
+            shedNumber: cow.shed_id.shedNumber || '',
+          }
+        : null,
+      breedingStatus: cow.breedingStatus || '',
+      pregDate,
+      pregTime,
+    };
+  });
+
+  const sortReportRows = (a, b) => {
+    if (a.pregTime && b.pregTime) {
+      const cmp = b.pregTime.localeCompare(a.pregTime);
+      if (cmp !== 0) return cmp;
+    } else if (a.pregTime) {
+      return -1;
+    } else if (b.pregTime) {
+      return 1;
+    }
+    return (a.tag_id || '').localeCompare(b.tag_id || '', undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  };
+
+  rawRows.sort(sortReportRows);
+  const rows = rawRows.map((row, idx) => ({
+    slNo: idx + 1,
+    ...row,
+  }));
+
+  // Group shed-wise
+  const shedGroupMap = new Map();
+  for (const row of rawRows) {
+    const key = row.shed?._id ? row.shed._id.toString() : 'unassigned';
+    if (!shedGroupMap.has(key)) {
+      shedGroupMap.set(key, {
+        shedId: row.shed?._id || null,
+        shedName: row.shed?.shedName || 'Unassigned',
+        shedNumber: row.shed?.shedNumber || '',
+        rows: [],
+      });
+    }
+    shedGroupMap.get(key).rows.push(row);
+  }
+
+  const sheds = Array.from(shedGroupMap.values())
+    .sort((a, b) => {
+      if (!a.shedId && b.shedId) return 1;
+      if (a.shedId && !b.shedId) return -1;
+      return (a.shedNumber || a.shedName).localeCompare(
+        b.shedNumber || b.shedName,
+        undefined,
+        { numeric: true, sensitivity: 'base' },
+      );
+    })
+    .map((group) => ({
+      ...group,
+      totalCows: group.rows.length,
+      rows: group.rows.map((r, idx) => ({ slNo: idx + 1, ...r })),
+    }));
+
+  return {
+    gaushalaId,
+    gaushalaName: gaushala.gaushalaName || '',
+    date: referenceDateStr,
+    displayDate: formatDisplayDateDDMMYYYY(referenceDateStr),
+    filters: {
+      type: resolvedType,
+      shed: resolvedShed,
+    },
+    totalCows: rows.length,
+    sheds,
+    rows,
+  };
+};
+
+/**
+ * Export shed-wise cow pregnant report to styled Excel matching the sample sheet.
+ */
+const exportCowPregnantReportExcel = async (params = {}) => {
+  const ExcelJS = require('exceljs');
+  const report = await getCowPregnantReport(params);
+  const { rows, displayDate, gaushalaName, filters } = report;
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Ayushka Gaushala System';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet('Pregnant Cattle List', {
+    pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true },
+  });
+
+  const titleParts = [gaushalaName || 'Gaushala_Ayushka'];
+  if (filters?.type?.typeName) {
+    titleParts.push(filters.type.typeName);
+  } else {
+    titleParts.push('Pregnant Cattle List');
+  }
+  if (filters?.shed?.shedNumber) {
+    titleParts.push(`Shed ${filters.shed.shedNumber}`);
+  }
+  const titleText = titleParts.join(' - ');
+
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FF333333' } },
+    left: { style: 'thin', color: { argb: 'FF333333' } },
+    bottom: { style: 'thin', color: { argb: 'FF333333' } },
+    right: { style: 'thin', color: { argb: 'FF333333' } },
+  };
+
+  const useTwoColumns = rows.length > 30;
+
+  if (useTwoColumns) {
+    sheet.columns = [
+      { width: 8 },
+      { width: 12 },
+      { width: 14 },
+      { width: 3 },
+      { width: 8 },
+      { width: 12 },
+      { width: 14 },
+    ];
+
+    sheet.mergeCells('A1:E1');
+    sheet.mergeCells('F1:G1');
+    sheet.getCell('A1').value = titleText;
+    sheet.getCell('A1').font = { name: 'Arial', size: 12, bold: true };
+    sheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left' };
+    sheet.getCell('F1').value = displayDate;
+    sheet.getCell('F1').font = { name: 'Arial', size: 11, bold: true };
+    sheet.getCell('F1').alignment = { vertical: 'middle', horizontal: 'right' };
+    sheet.getRow(1).height = 24;
+
+    const headers = ['SL. No.', "Cattle I'D", 'PREG. Time', '', 'SL. No.', "Cattle I'D", 'PREG. Time'];
+    const headerRow = sheet.addRow(headers);
+    headerRow.height = 22;
+    [1, 2, 3, 5, 6, 7].forEach((colIdx) => {
+      const cell = headerRow.getCell(colIdx);
+      cell.font = { name: 'Arial', size: 10, bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = thinBorder;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFEFEF' } };
+    });
+
+    const half = Math.ceil(rows.length / 2);
+    for (let i = 0; i < half; i++) {
+      const left = rows[i];
+      const right = rows[i + half];
+      const r = sheet.addRow([
+        left ? left.slNo : '',
+        left ? left.cattleId : '',
+        left ? left.pregTime : '',
+        '',
+        right ? right.slNo : '',
+        right ? right.cattleId : '',
+        right ? right.pregTime : '',
+      ]);
+      r.height = 19;
+      [1, 2, 3, 5, 6, 7].forEach((colIdx) => {
+        const cell = r.getCell(colIdx);
+        cell.font = { name: 'Arial', size: 10, bold: colIdx === 2 || colIdx === 6 };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.border = thinBorder;
+      });
+    }
+  } else {
+    sheet.columns = [
+      { width: 10 },
+      { width: 16 },
+      { width: 16 },
+      { width: 16 },
+      { width: 22 },
+    ];
+
+    sheet.mergeCells('A1:C1');
+    sheet.mergeCells('D1:E1');
+    sheet.getCell('A1').value = titleText;
+    sheet.getCell('A1').font = { name: 'Arial', size: 12, bold: true };
+    sheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left' };
+    sheet.getCell('D1').value = displayDate;
+    sheet.getCell('D1').font = { name: 'Arial', size: 11, bold: true };
+    sheet.getCell('D1').alignment = { vertical: 'middle', horizontal: 'right' };
+    sheet.getRow(1).height = 24;
+
+    const headerRow = sheet.addRow(['SL. No.', "Cattle I'D", 'PREG. Time', 'Shed No.', 'Type']);
+    headerRow.height = 22;
+    headerRow.eachCell((cell) => {
+      cell.font = { name: 'Arial', size: 10, bold: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = thinBorder;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFEFEF' } };
+    });
+
+    for (const row of rows) {
+      const r = sheet.addRow([
+        row.slNo,
+        row.cattleId,
+        row.pregTime,
+        row.shed?.shedNumber || '',
+        row.type?.typeName || '',
+      ]);
+      r.height = 19;
+      r.eachCell((cell, colIdx) => {
+        cell.font = { name: 'Arial', size: 10, bold: colIdx === 2 };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.border = thinBorder;
+      });
+    }
+  }
+
+  return await workbook.xlsx.writeBuffer();
+};
+
 module.exports = {
   addCow,
   updateCow,
@@ -1857,5 +2241,7 @@ module.exports = {
   transferShed,
   getShedTransferHistory,
   getCowShedHistory,
+  getCowPregnantReport,
+  exportCowPregnantReportExcel,
 };
 

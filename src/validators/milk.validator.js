@@ -397,6 +397,12 @@ const validateMilkMatrixQuery = (req, res, next) => {
     return next(new AppError('Invalid shedId format', 400));
   }
 
+  const rawShedNumber = query.shedNumber ?? query.shed_number;
+  const shedNumber =
+    typeof rawShedNumber === 'string' && rawShedNumber.trim()
+      ? rawShedNumber.trim()
+      : null;
+
   req.validatedQuery = {
     gaushalaId,
     startDate: startRes.date,
@@ -404,6 +410,7 @@ const validateMilkMatrixQuery = (req, res, next) => {
     diffDays,
     cowId: cowId || null,
     shedId: shedId || null,
+    shedNumber,
     includeAllCows: query.includeAllCows === 'true' || query.allCows === 'true',
     format: (query.format || '').toLowerCase().trim(),
   };

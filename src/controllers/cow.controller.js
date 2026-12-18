@@ -346,6 +346,103 @@ const getShedTransferHistory = asyncHandler(async (req, res) => {
   });
 });
 
+const resolveReportParams = (req) => {
+  let gaushalaId = req.query.gaushalaId || req.query.gaushala_id || req.params?.gaushalaId;
+  const user = req.user;
+
+  if (user && !isSuperAdmin(user) && user.gaushalaId) {
+    const userGaushalaStr = (user.gaushalaId._id || user.gaushalaId).toString();
+    if (gaushalaId && gaushalaId.trim() !== userGaushalaStr) {
+      const roleLabel = isAdmin(user) ? 'Admin' : 'User';
+      throw new AppError(`Access denied: ${roleLabel} can only access their assigned gaushala`, 403);
+    }
+    gaushalaId = userGaushalaStr;
+  }
+
+  if (!gaushalaId || typeof gaushalaId !== 'string' || !gaushalaId.trim()) {
+    throw new AppError('Gaushala Id is required', 400);
+  }
+
+  const trimmedGaushalaId = gaushalaId.trim();
+  if (!mongoose.Types.ObjectId.isValid(trimmedGaushalaId)) {
+    throw new AppError('Invalid Gaushala Id format', 400);
+  }
+
+  const typeId = req.query.typeId || req.query.type_id || null;
+  const typeName = req.query.typeName || req.query.type_name || req.query.type || null;
+  const shedId = req.query.shedId || req.query.shed_id || null;
+  const shedNumber = req.query.shedNumber || req.query.shed_number || null;
+  const date = req.query.date || null;
+
+  if (shedId && !mongoose.Types.ObjectId.isValid(shedId)) {
+    throw new AppError('Invalid shedId format', 400);
+  }
+
+  // If `type` was passed as a 24-hex ObjectId, treat it as typeId
+  let resolvedTypeId = typeId;
+  let resolvedTypeName = typeName;
+  if (!resolvedTypeId && resolvedTypeName && mongoose.Types.ObjectId.isValid(resolvedTypeName) && /^[0-9a-fA-F]{24}$/.test(resolvedTypeName.trim())) {
+    resolvedTypeId = resolvedTypeName.trim();
+    resolvedTypeName = null;
+  }
+
+  return {
+    gaushalaId: trimmedGaushalaId,
+    typeId: resolvedTypeId,
+    typeName: resolvedTypeName,
+    shedId,
+    shedNumber,
+    date,
+  };
+};
+
+/**
+ * Controller to handle GET /api/v1/cows/pregnant-report
+ */
+const getCowPregnantReport = asyncHandler(async (req, res) => {
+  const params = resolveReportParams(req);
+
+  if ((req.query.format || '').toLowerCase().trim() === 'excel') {
+    const buffer = await cowService.exportCowPregnantReportExcel(params);
+    const today = params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date.trim())
+      ? params.date.trim()
+      : new Date().toISOString().split('T')[0];
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="Pregnant_Cattle_List_${today}.xlsx"`);
+    return res.send(buffer);
+  }
+
+  const report = await cowService.getCowPregnantReport(params);
+
+  res.status(200).json({
+    success: true,
+    message: 'Cow pregnant report fetched successfully',
+    data: report,
+  });
+});
+
+/**
+ * Controller to handle GET /api/v1/cows/pregnant-report/export-excel
+ */
+const exportCowPregnantReportExcel = asyncHandler(async (req, res) => {
+  const params = resolveReportParams(req);
+  const buffer = await cowService.exportCowPregnantReportExcel(params);
+  const today = params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date.trim())
+    ? params.date.trim()
+    : new Date().toISOString().split('T')[0];
+
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="Pregnant_Cattle_List_${today}.xlsx"`);
+  res.send(buffer);
+});
+
 module.exports = {
   addCow,
   updateCow,
@@ -358,5 +455,7 @@ module.exports = {
   exportCowsExcel,
   transferShed,
   getShedTransferHistory,
+  getCowPregnantReport,
+  exportCowPregnantReportExcel,
 };
 
