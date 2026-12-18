@@ -11,6 +11,8 @@ const errorHandler = require('./middlewares/errorHandler');
 const swaggerUi = require('swagger-ui-express');
 const openApiSpec = require('./docs/openapi');
 
+//console.log('env', env);
+
 const app = express();
 
 app.disable('x-powered-by');
