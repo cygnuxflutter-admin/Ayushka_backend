@@ -5,6 +5,8 @@ const {
   validateUpdateDepartment,
 } = require('../../validators/worker.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const Department = require('../../models/Department');
 
 const router = express.Router();
 
@@ -23,6 +25,7 @@ router.get(
 router.get(
   '/:id',
   checkPermission('WORKER_MGMT', 'DEPARTMENT_LIST', 'view'),
+  requireRecordAccess(Department),
   departmentController.getDepartmentById,
 );
 
@@ -30,6 +33,7 @@ router.get(
 router.get(
   '/:id/workers',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'view'),
+  requireRecordAccess(Department),
   departmentController.getDepartmentWorkers,
 );
 
@@ -45,6 +49,7 @@ router.post(
 router.post(
   '/:id/update',
   checkPermission('WORKER_MGMT', 'DEPARTMENT_LIST', 'edit'),
+  requireRecordAccess(Department),
   validateUpdateDepartment,
   departmentController.updateDepartment,
 );
@@ -53,6 +58,7 @@ router.post(
 router.post(
   '/:id/delete',
   checkPermission('WORKER_MGMT', 'DEPARTMENT_LIST', 'delete'),
+  requireRecordAccess(Department),
   departmentController.deleteDepartment,
 );
 

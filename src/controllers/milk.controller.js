@@ -257,8 +257,10 @@ const downloadImportTemplate = asyncHandler(async (req, res) => {
   const buffer = await milkService.generateMilkImportTemplate({
     gaushalaId,
     user: req.user,
+    startDate: req.query.startDate,
+    endDate: req.query.endDate,
     date: req.query.date,
-    shift: req.query.shift,
+    days: req.query.days,
   });
 
   const filename = 'milk_production_import_template.xlsx';
@@ -300,10 +302,14 @@ const importMilkProduction = asyncHandler(async (req, res) => {
     defaultGaushalaId = userGaushalaStr;
   }
 
+  const defaultWorkerId =
+    req.body?.workerId || req.body?.worker || req.query?.workerId || null;
+
   const result = await milkService.importMilkProductionFromExcel({
     fileBuffer: req.file.buffer,
     addedBy,
     defaultGaushalaId,
+    defaultWorkerId,
     user: req.user,
   });
 

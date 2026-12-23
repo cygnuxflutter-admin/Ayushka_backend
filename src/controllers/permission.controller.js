@@ -5,7 +5,17 @@ const User = require('../models/User');
 const Module = require('../models/Module');
 const UserPermission = require('../models/UserPermission');
 const { assignDefaultPermissions } = require('../services/module.service');
-const { isAdminOrSuperAdmin } = require('../utils/roles');
+const { isAdminOrSuperAdmin, isSuperAdmin, assertGaushalaAccess } = require('../utils/roles');
+
+/**
+ * Admins may only manage permissions of non-Superadmin users in their own gaushala.
+ */
+const assertCanManagePermissions = (requester, targetUser) => {
+  if (!isSuperAdmin(requester) && isSuperAdmin(targetUser)) {
+    throw new AppError('Access denied: You cannot manage a Superadmin user', 403);
+  }
+  assertGaushalaAccess(requester, targetUser.gaushalaId);
+};
 
 /**
  * Fetch permissions for the currently authenticated user.
@@ -78,6 +88,7 @@ const getUserPermissions = asyncHandler(async (req, res) => {
   if (!targetUser) {
     throw new AppError('User not found', 404);
   }
+  assertCanManagePermissions(req.user, targetUser);
 
   const isTargetAdmin = isAdminOrSuperAdmin(targetUser);
   const allModules = await Module.find({ isActive: true }).sort({ name: 1 });
@@ -143,11 +154,12 @@ const updateUserPermissions = asyncHandler(async (req, res) => {
   const targetUser = await User.findOne({
     _id: userId,
     isDeleted: false,
-  });
+  }).populate('roleId', 'roleName');
 
   if (!targetUser) {
     throw new AppError('User not found', 404);
   }
+  assertCanManagePermissions(req.user, targetUser);
 
   if (!Array.isArray(permissions)) {
     throw new AppError('Permissions array is required', 400);

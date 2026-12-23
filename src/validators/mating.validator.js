@@ -129,6 +129,22 @@ const validateRecordCalving = (req, res, next) => {
   next();
 };
 
+const validateRecordAbortion = (req, res, next) => {
+  const body = req.body || {};
+
+  if (body.abortionDate && !isValidDateFormat(body.abortionDate)) {
+    return next(new AppError('Valid abortionDate (YYYY-MM-DD) is required', 400));
+  }
+
+  req.validatedData = {
+    abortionDate: body.abortionDate ? body.abortionDate.trim() : null,
+    abortionReason: (body.abortionReason || body.reason || '').trim(),
+    remarks: (body.remarks || '').trim(),
+  };
+
+  next();
+};
+
 const validateUpdateMating = (req, res, next) => {
   const body = req.body;
   if (!body || typeof body !== 'object' || Object.keys(body).length === 0) {
@@ -141,8 +157,8 @@ const validateUpdateMating = (req, res, next) => {
 
   if (body.matingType) {
     const mt = String(body.matingType).trim().toUpperCase();
-    if (!MATING_TYPES.includes(mt)) {
-      return next(new AppError(`matingType must be one of: ${MATING_TYPES.join(', ')}`, 400));
+    if (!['NATURAL', 'ARTIFICIAL', 'DIRECT', 'UNKNOWN'].includes(mt)) {
+      return next(new AppError('matingType must be one of: NATURAL, ARTIFICIAL, DIRECT, UNKNOWN', 400));
     }
   }
 
@@ -168,11 +184,86 @@ const validateUpdateMating = (req, res, next) => {
   next();
 };
 
+const validateRecordDirectPregnancy = (req, res, next) => {
+  const body = req.body || {};
+
+  const gaushalaId = resolveGaushalaId(req);
+  if (!isValidObjectId(gaushalaId)) {
+    return next(new AppError('Valid gaushalaId is required', 400));
+  }
+
+  const cowId = body.cowId || body.cow_id;
+  if (!isValidObjectId(cowId)) {
+    return next(new AppError('Valid cowId is required', 400));
+  }
+
+  const rawPregnancyDate = body.pregnancyDate || body.pdDate || null;
+  if (rawPregnancyDate && !isValidDateFormat(rawPregnancyDate)) {
+    return next(new AppError('Valid pregnancyDate / pdDate (YYYY-MM-DD) is required', 400));
+  }
+
+  const rawExpectedCalvingDate = body.expectedCalvingDate || null;
+  if (rawExpectedCalvingDate && !isValidDateFormat(rawExpectedCalvingDate)) {
+    return next(new AppError('Valid expectedCalvingDate (YYYY-MM-DD) is required', 400));
+  }
+
+  let pregnancyMonths = null;
+  if (body.pregnancyMonths !== undefined && body.pregnancyMonths !== null && body.pregnancyMonths !== '') {
+    const parsedMonths = Number(body.pregnancyMonths);
+    if (Number.isNaN(parsedMonths) || parsedMonths < 0 || parsedMonths > 12) {
+      return next(new AppError('pregnancyMonths must be a number between 0 and 12', 400));
+    }
+    pregnancyMonths = parsedMonths;
+  }
+
+  req.validatedData = {
+    gaushalaId,
+    cowId,
+    pregnancyDate: rawPregnancyDate ? rawPregnancyDate.trim() : null,
+    expectedCalvingDate: rawExpectedCalvingDate ? rawExpectedCalvingDate.trim() : null,
+    pregnancyMonths,
+    pdPerformedBy: (body.pdPerformedBy || '').trim(),
+    remarks: (body.remarks || '').trim(),
+  };
+
+  next();
+};
+
+const validateRecordDirectCalving = (req, res, next) => {
+  const body = req.body || {};
+
+  const gaushalaId = resolveGaushalaId(req);
+  if (!isValidObjectId(gaushalaId)) {
+    return next(new AppError('Valid gaushalaId is required', 400));
+  }
+
+  const cowId = body.cowId || body.cow_id;
+  if (!isValidObjectId(cowId)) {
+    return next(new AppError('Valid cowId is required', 400));
+  }
+
+  if (body.actualCalvingDate && !isValidDateFormat(body.actualCalvingDate)) {
+    return next(new AppError('Valid actualCalvingDate (YYYY-MM-DD) is required', 400));
+  }
+
+  req.validatedData = {
+    gaushalaId,
+    cowId,
+    actualCalvingDate: body.actualCalvingDate ? body.actualCalvingDate.trim() : null,
+    remarks: (body.remarks || '').trim(),
+  };
+
+  next();
+};
+
 module.exports = {
   isValidObjectId,
   isValidDateFormat,
   validateRecordMating,
   validateUpdatePDStatus,
   validateRecordCalving,
+  validateRecordAbortion,
   validateUpdateMating,
+  validateRecordDirectPregnancy,
+  validateRecordDirectCalving,
 };

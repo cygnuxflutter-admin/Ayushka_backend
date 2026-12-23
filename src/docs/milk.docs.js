@@ -79,13 +79,15 @@ const milkPaths = {
   '/api/v1/milk/import-template': {
     get: {
       tags: ['Milk Management'],
-      summary: 'Download dynamic Milk Production Excel Import Template with database dropdowns',
+      summary: 'Download dynamic Milk Production Excel Import Template (Cow-wise Date Matrix)',
       operationId: 'downloadMilkImportTemplate',
       security: [{ BearerAuth: [] }],
       parameters: [
-        { name: 'gaushalaId', in: 'query', required: false, schema: { type: 'string' }, description: 'Gaushala ID to scope dropdown cattle & workers' },
-        { name: 'date', in: 'query', required: false, schema: { type: 'string' }, description: 'Date (YYYY-MM-DD) to pre-fill rows (defaults to today)' },
-        { name: 'shift', in: 'query', required: false, schema: { type: 'string', enum: ['morning', 'evening'] }, description: 'Default shift to pre-fill rows' },
+        { name: 'gaushalaId', in: 'query', required: false, schema: { type: 'string' }, description: 'Gaushala ID to scope cattle & workers' },
+        { name: 'startDate', in: 'query', required: false, schema: { type: 'string' }, description: 'Start date (YYYY-MM-DD) for date columns' },
+        { name: 'endDate', in: 'query', required: false, schema: { type: 'string' }, description: 'End date (YYYY-MM-DD) for date columns' },
+        { name: 'date', in: 'query', required: false, schema: { type: 'string' }, description: 'End date (YYYY-MM-DD) when startDate/endDate are omitted (defaults to today)' },
+        { name: 'days', in: 'query', required: false, schema: { type: 'integer', default: 7 }, description: 'Number of days to include when startDate/endDate are omitted (max 31)' },
       ],
       responses: {
         '200': { description: 'Dynamic Excel template downloaded (.xlsx)' },
@@ -95,7 +97,7 @@ const milkPaths = {
   '/api/v1/milk/upload-excel': {
     post: {
       tags: ['Milk Management'],
-      summary: 'Bulk import milk production records from Excel or CSV file',
+      summary: 'Bulk import milk production records from Excel or CSV file (supports Cow-wise Date Matrix & flat format)',
       operationId: 'importMilkProductionExcel',
       security: [{ BearerAuth: [] }],
       requestBody: {
@@ -108,6 +110,7 @@ const milkPaths = {
               properties: {
                 file: { type: 'string', format: 'binary', description: 'Excel (.xlsx, .xls) or CSV (.csv) file' },
                 gaushalaId: { type: 'string', description: 'Default Gaushala ID (optional, overrides row gaushala)' },
+                workerId: { type: 'string', description: 'Default Worker ID or name (optional, used if worker column is blank)' },
               },
             },
           },

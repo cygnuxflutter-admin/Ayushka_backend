@@ -5,6 +5,8 @@ const {
   validateUpdateHeat,
 } = require('../../validators/heat.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const CowHeat = require('../../models/CowHeat');
 
 const router = express.Router();
 
@@ -41,6 +43,7 @@ router.get(
 router.get(
   '/:id',
   checkPermission('HEAT_MGMT', 'HEAT_LIST', 'view'),
+  requireRecordAccess(CowHeat),
   heatController.getHeatById,
 );
 
@@ -56,6 +59,7 @@ router.post(
 router.post(
   '/:id/update',
   checkPermission('HEAT_MGMT', 'HEAT_LIST', 'edit'),
+  requireRecordAccess(CowHeat),
   validateUpdateHeat,
   heatController.updateHeatRecord,
 );
@@ -64,6 +68,7 @@ router.post(
 router.post(
   '/:id/delete',
   checkPermission('HEAT_MGMT', 'HEAT_LIST', 'delete'),
+  requireRecordAccess(CowHeat),
   heatController.deleteHeatRecord,
 );
 

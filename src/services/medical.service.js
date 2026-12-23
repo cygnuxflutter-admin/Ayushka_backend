@@ -6,6 +6,7 @@ const Gaushala = require('../models/Gaushala');
 const Cow = require('../models/cow.model');
 const Shed = require('../models/Shed');
 const AppError = require('../utils/AppError');
+const { changeStock, withUndo, roundQty } = require('../utils/stock');
 
 /**
  * Service to manage Veterinary / Medical Stock with Batch & Expiry Tracking (FEFO)
@@ -324,77 +325,87 @@ class MedicalService {
       totalInwardQuantity += qty;
     }
 
-    const stockBefore = item.totalStock;
-    const stockAfter = Number((stockBefore + totalInwardQuantity).toFixed(3));
+    return withUndo(async (onUndo) => {
+      // Save batch records and collect transaction allocations
+      const createdBatches = [];
+      const transactionBatches = [];
 
-    // Save batch records and collect transaction allocations
-    const createdBatches = [];
-    const transactionBatches = [];
+      for (const b of batchList) {
+        const qty = Number(b.quantity);
+        const batchDoc = await MedicalBatch.create({
+          gaushalaId,
+          itemId,
+          batchNumber: String(b.batchNumber || `BAT-${Date.now()}`).trim().toUpperCase(),
+          expiryDate: new Date(b.expiryDate),
+          mfgDate: b.mfgDate ? new Date(b.mfgDate) : null,
+          initialQuantity: qty,
+          availableQuantity: qty,
+          unitPrice: Number(b.unitPrice || b.ratePerUnit || 0),
+          mrp: Number(b.mrp || 0),
+          status: 'ACTIVE',
+          supplierName: supplierOrDonorName || b.supplierName || '',
+          billOrInvoiceNo: billOrReceiptNo || b.billOrInvoiceNo || '',
+          notes: notes || b.notes || '',
+          recordedBy: user?._id || data.recordedBy || null,
+        });
 
-    for (const b of batchList) {
-      const qty = Number(b.quantity);
-      const batchDoc = await MedicalBatch.create({
+        onUndo(() => MedicalBatch.deleteOne({ _id: batchDoc._id }));
+
+        createdBatches.push(batchDoc);
+        transactionBatches.push({
+          batchId: batchDoc._id,
+          batchNumber: batchDoc.batchNumber,
+          expiryDate: batchDoc.expiryDate,
+          quantity: qty,
+        });
+      }
+
+      // Update item master total stock
+      const stock = await changeStock(
+        MedicalItem,
+        { _id: item._id, isDeleted: false },
+        'totalStock',
+        totalInwardQuantity,
+      );
+      if (!stock.ok) {
+        throw new AppError('Medical item not found in this Gaushala', 404);
+      }
+      onUndo(() => changeStock(MedicalItem, { _id: item._id }, 'totalStock', -totalInwardQuantity));
+
+      // Create transaction record
+      const transaction = await MedicalStockTransaction.create({
         gaushalaId,
         itemId,
-        batchNumber: String(b.batchNumber || `BAT-${Date.now()}`).trim().toUpperCase(),
-        expiryDate: new Date(b.expiryDate),
-        mfgDate: b.mfgDate ? new Date(b.mfgDate) : null,
-        initialQuantity: qty,
-        availableQuantity: qty,
-        unitPrice: Number(b.unitPrice || b.ratePerUnit || 0),
-        mrp: Number(b.mrp || 0),
-        status: 'ACTIVE',
-        supplierName: supplierOrDonorName || b.supplierName || '',
-        billOrInvoiceNo: billOrReceiptNo || b.billOrInvoiceNo || '',
-        notes: notes || b.notes || '',
-        recordedBy: user?._id || data.recordedBy || null,
-      });
-
-      createdBatches.push(batchDoc);
-      transactionBatches.push({
-        batchId: batchDoc._id,
-        batchNumber: batchDoc.batchNumber,
-        expiryDate: batchDoc.expiryDate,
-        quantity: qty,
-      });
-    }
-
-    // Update item master total stock
-    item.totalStock = stockAfter;
-    await item.save();
-
-    // Create transaction record
-    const transaction = await MedicalStockTransaction.create({
-      gaushalaId,
-      itemId,
-      type: 'INWARD',
-      reason,
-      quantity: totalInwardQuantity,
-      unit: item.unit,
-      batches: transactionBatches,
-      supplierOrDonorName,
-      billOrReceiptNo,
-      notes,
-      stockBefore,
-      stockAfter,
-      transactionDate,
-      recordedBy: user?._id || data.recordedBy,
-    });
-
-    return {
-      transaction: await MedicalStockTransaction.findById(transaction._id)
-        .populate('itemId', 'itemName itemCode category unit')
-        .populate('gaushalaId', 'gaushalaName')
-        .populate('recordedBy', 'name email'),
-      createdBatches,
-      item: {
-        _id: item._id,
-        itemName: item.itemName,
-        totalStock: item.totalStock,
+        type: 'INWARD',
+        reason,
+        quantity: totalInwardQuantity,
         unit: item.unit,
-        minStockAlert: item.minStockAlert,
-      },
-    };
+        batches: transactionBatches,
+        supplierOrDonorName,
+        billOrReceiptNo,
+        notes,
+        stockBefore: stock.before,
+        stockAfter: stock.after,
+        transactionDate,
+        recordedBy: user?._id || data.recordedBy,
+      });
+      onUndo(() => MedicalStockTransaction.deleteOne({ _id: transaction._id }));
+
+      return {
+        transaction: await MedicalStockTransaction.findById(transaction._id)
+          .populate('itemId', 'itemName itemCode category unit')
+          .populate('gaushalaId', 'gaushalaName')
+          .populate('recordedBy', 'name email'),
+        createdBatches,
+        item: {
+          _id: item._id,
+          itemName: item.itemName,
+          totalStock: stock.after,
+          unit: item.unit,
+          minStockAlert: item.minStockAlert,
+        },
+      };
+    });
   }
 
   /**
@@ -425,16 +436,22 @@ class MedicalService {
       throw new AppError('Medical item not found in this Gaushala', 404);
     }
 
-    if (item.totalStock < requestedQty) {
-      throw new AppError(
-        `Insufficient stock for '${item.itemName}'. Available: ${item.totalStock} ${item.unit}, Requested: ${requestedQty} ${item.unit}`,
+    const insufficientStock = (available) =>
+      new AppError(
+        `Insufficient stock for '${item.itemName}'. Available: ${available} ${item.unit}, Requested: ${requestedQty} ${item.unit}`,
         400,
       );
+    if (item.totalStock < requestedQty) {
+      throw insufficientStock(item.totalStock);
     }
 
     // Validate optional Cow reference
     if (cowId) {
-      const cowExists = await Cow.findOne({ _id: cowId, isDeletes: false });
+      const cowExists = await Cow.findOne({
+        _id: cowId,
+        gaushala_id: gaushalaId,
+        isDelete: { $ne: true },
+      });
       if (!cowExists) {
         throw new AppError('Cow not found', 404);
       }
@@ -442,107 +459,113 @@ class MedicalService {
 
     // Validate optional Shed reference
     if (shedId) {
-      const shedExists = await Shed.findOne({ _id: shedId, isDelete: false });
+      const shedExists = await Shed.findOne({ _id: shedId, gaushalaId });
       if (!shedExists) {
         throw new AppError('Shed not found', 404);
       }
     }
 
-    // Fetch active non-exhausted batches sorted by expiryDate ascending (FEFO)
-    const activeBatches = await MedicalBatch.find({
-      gaushalaId,
-      itemId,
-      availableQuantity: { $gt: 0 },
-      status: 'ACTIVE',
-      isDeleted: false,
-    }).sort({ expiryDate: 1, createdAt: 1 });
-
-    const totalBatchAvailable = activeBatches.reduce(
-      (sum, b) => sum + (b.availableQuantity || 0),
-      0,
-    );
-    if (totalBatchAvailable < requestedQty) {
-      throw new AppError(
-        `Active batch stock mismatch. Only ${totalBatchAvailable} ${item.unit} available across active batches.`,
-        400,
+    return withUndo(async (onUndo) => {
+      // Reserve the total first, so two requests cannot take the same stock
+      const stock = await changeStock(
+        MedicalItem,
+        { _id: item._id, isDeleted: false },
+        'totalStock',
+        -requestedQty,
       );
-    }
-
-    let remainingToDeduct = requestedQty;
-    const deductedBatches = [];
-
-    // FEFO deduction loop: deduct from the batch with earliest expiry date first
-    for (const batch of activeBatches) {
-      if (remainingToDeduct <= 0) break;
-
-      const deductFromThisBatch = Math.min(batch.availableQuantity, remainingToDeduct);
-      const newAvailable = Number((batch.availableQuantity - deductFromThisBatch).toFixed(3));
-
-      batch.availableQuantity = newAvailable;
-      if (newAvailable === 0) {
-        batch.status = 'EXHAUSTED';
+      if (!stock.ok) {
+        throw insufficientStock(stock.before);
       }
-      await batch.save();
+      onUndo(() => changeStock(MedicalItem, { _id: item._id }, 'totalStock', requestedQty));
+      const { before: stockBefore, after: stockAfter } = stock;
 
-      deductedBatches.push({
-        batchId: batch._id,
-        batchNumber: batch.batchNumber,
-        expiryDate: batch.expiryDate,
-        quantity: deductFromThisBatch,
-      });
+      // FEFO deduction loop: always take from the active batch with the earliest expiry date
+      let remainingToDeduct = requestedQty;
+      const deductedBatches = [];
+      while (remainingToDeduct > 0) {
+        const batch = await MedicalBatch.findOne({
+          gaushalaId,
+          itemId,
+          availableQuantity: { $gt: 0 },
+          status: 'ACTIVE',
+          isDeleted: false,
+        }).sort({ expiryDate: 1, createdAt: 1 });
+        if (!batch) {
+          throw new AppError(
+            `Active batch stock mismatch. Only ${roundQty(requestedQty - remainingToDeduct)} ${item.unit} available across active batches.`,
+            400,
+          );
+        }
 
-      remainingToDeduct = Number((remainingToDeduct - deductFromThisBatch).toFixed(3));
-    }
+        const deductFromThisBatch = Math.min(batch.availableQuantity, remainingToDeduct);
+        const deduction = await changeStock(
+          MedicalBatch,
+          { _id: batch._id, status: 'ACTIVE' },
+          'availableQuantity',
+          -deductFromThisBatch,
+          { extra: (after) => (after === 0 ? { status: 'EXHAUSTED' } : {}) },
+        );
+        // Someone else used this batch in the meantime: look for the next one
+        if (!deduction.ok) continue;
+        onUndo(() =>
+          changeStock(MedicalBatch, { _id: batch._id }, 'availableQuantity', deductFromThisBatch, {
+            extra: () => ({ status: 'ACTIVE' }),
+          }),
+        );
 
-    const stockBefore = item.totalStock;
-    const stockAfter = Number((stockBefore - requestedQty).toFixed(3));
+        deductedBatches.push({
+          batchId: batch._id,
+          batchNumber: batch.batchNumber,
+          expiryDate: batch.expiryDate,
+          quantity: deductFromThisBatch,
+        });
+        remainingToDeduct = roundQty(remainingToDeduct - deductFromThisBatch);
+      }
 
-    // Update item total stock
-    item.totalStock = stockAfter;
-    await item.save();
-
-    // Create outward transaction ledger record
-    const transaction = await MedicalStockTransaction.create({
-      gaushalaId,
-      itemId,
-      type: 'OUTWARD',
-      reason,
-      quantity: requestedQty,
-      unit: item.unit,
-      batches: deductedBatches,
-      cowId: cowId || null,
-      shedId: shedId || null,
-      doctorName: doctorName || '',
-      prescribedFor: prescribedFor || '',
-      notes: notes || '',
-      stockBefore,
-      stockAfter,
-      transactionDate,
-      recordedBy: user?._id || data.recordedBy,
-    });
-
-    const isLowStock = stockAfter <= item.minStockAlert;
-
-    return {
-      transaction: await MedicalStockTransaction.findById(transaction._id)
-        .populate('itemId', 'itemName itemCode category unit')
-        .populate('gaushalaId', 'gaushalaName')
-        .populate('cowId', 'tagNumber name')
-        .populate('shedId', 'shedNumber name')
-        .populate('recordedBy', 'name email'),
-      deductedBatches,
-      item: {
-        _id: item._id,
-        itemName: item.itemName,
-        totalStock: item.totalStock,
+      // Create outward transaction ledger record
+      const transaction = await MedicalStockTransaction.create({
+        gaushalaId,
+        itemId,
+        type: 'OUTWARD',
+        reason,
+        quantity: requestedQty,
         unit: item.unit,
-        minStockAlert: item.minStockAlert,
-        isLowStock,
-      },
-      lowStockAlert: isLowStock
-        ? `Stock for '${item.itemName}' is at or below alert limit (${item.totalStock} <= ${item.minStockAlert} ${item.unit})`
-        : null,
-    };
+        batches: deductedBatches,
+        cowId: cowId || null,
+        shedId: shedId || null,
+        doctorName: doctorName || '',
+        prescribedFor: prescribedFor || '',
+        notes: notes || '',
+        stockBefore,
+        stockAfter,
+        transactionDate,
+        recordedBy: user?._id || data.recordedBy,
+      });
+      onUndo(() => MedicalStockTransaction.deleteOne({ _id: transaction._id }));
+
+      const isLowStock = stockAfter <= item.minStockAlert;
+
+      return {
+        transaction: await MedicalStockTransaction.findById(transaction._id)
+          .populate('itemId', 'itemName itemCode category unit')
+          .populate('gaushalaId', 'gaushalaName')
+          .populate('cowId', 'tag_id calf_name')
+          .populate('shedId', 'shedNumber shedName')
+          .populate('recordedBy', 'name email'),
+        deductedBatches,
+        item: {
+          _id: item._id,
+          itemName: item.itemName,
+          totalStock: stockAfter,
+          unit: item.unit,
+          minStockAlert: item.minStockAlert,
+          isLowStock,
+        },
+        lowStockAlert: isLowStock
+          ? `Stock for '${item.itemName}' is at or below alert limit (${stockAfter} <= ${item.minStockAlert} ${item.unit})`
+          : null,
+      };
+    });
   }
 
   /**
@@ -589,30 +612,8 @@ class MedicalService {
       }
     }
 
-    const stockBefore = item.totalStock;
-    let stockAfter = stockBefore;
-
-    const deductedBatches = [];
-
-    if (batch) {
-      batch.availableQuantity = Number((batch.availableQuantity - adjustQty).toFixed(3));
-      if (batch.availableQuantity === 0) {
-        batch.status = type === 'EXPIRED_DISPOSAL' ? 'EXPIRED' : 'EXHAUSTED';
-      }
-      await batch.save();
-
-      deductedBatches.push({
-        batchId: batch._id,
-        batchNumber: batch.batchNumber,
-        expiryDate: batch.expiryDate,
-        quantity: adjustQty,
-      });
-
-      stockAfter = Math.max(0, Number((stockBefore - adjustQty).toFixed(3)));
-      item.totalStock = stockAfter;
-      await item.save();
-    } else {
-      // If no specific batch was provided, use FEFO deduction for the adjustment
+    // If no specific batch was provided, use FEFO deduction for the adjustment
+    if (!batch) {
       return this.recordOutward(
         {
           gaushalaId,
@@ -626,29 +627,63 @@ class MedicalService {
       );
     }
 
-    const transaction = await MedicalStockTransaction.create({
-      gaushalaId,
-      itemId,
-      type: type || 'EXPIRED_DISPOSAL',
-      reason,
-      quantity: adjustQty,
-      unit: item.unit,
-      batches: deductedBatches,
-      notes,
-      stockBefore,
-      stockAfter,
-      transactionDate,
-      recordedBy: user?._id || data.recordedBy,
-    });
+    return withUndo(async (onUndo) => {
+      const previousStatus = batch.status;
+      const emptyStatus = type === 'EXPIRED_DISPOSAL' ? 'EXPIRED' : 'EXHAUSTED';
+      const deduction = await changeStock(
+        MedicalBatch,
+        { _id: batch._id, isDeleted: false },
+        'availableQuantity',
+        -adjustQty,
+        { extra: (after) => (after === 0 ? { status: emptyStatus } : {}) },
+      );
+      if (!deduction.ok) {
+        throw new AppError(`Batch only has ${deduction.before} ${item.unit} available`, 400);
+      }
+      onUndo(() =>
+        changeStock(MedicalBatch, { _id: batch._id }, 'availableQuantity', adjustQty, {
+          extra: () => ({ status: previousStatus }),
+        }),
+      );
 
-    return {
-      transaction,
-      item: {
-        _id: item._id,
-        itemName: item.itemName,
-        totalStock: item.totalStock,
-      },
-    };
+      const stock = await changeStock(MedicalItem, { _id: item._id }, 'totalStock', -adjustQty, {
+        clamp: true,
+      });
+      onUndo(() =>
+        changeStock(MedicalItem, { _id: item._id }, 'totalStock', stock.before - stock.after),
+      );
+
+      const transaction = await MedicalStockTransaction.create({
+        gaushalaId,
+        itemId,
+        type: type || 'EXPIRED_DISPOSAL',
+        reason,
+        quantity: adjustQty,
+        unit: item.unit,
+        batches: [
+          {
+            batchId: batch._id,
+            batchNumber: batch.batchNumber,
+            expiryDate: batch.expiryDate,
+            quantity: adjustQty,
+          },
+        ],
+        notes,
+        stockBefore: stock.before,
+        stockAfter: stock.after,
+        transactionDate,
+        recordedBy: user?._id || data.recordedBy,
+      });
+
+      return {
+        transaction,
+        item: {
+          _id: item._id,
+          itemName: item.itemName,
+          totalStock: stock.after,
+        },
+      };
+    });
   }
 
   /**
@@ -771,8 +806,8 @@ class MedicalService {
     let mongoQuery = MedicalStockTransaction.find(filter)
       .populate('itemId', 'itemName itemCode category unit')
       .populate('gaushalaId', 'gaushalaName')
-      .populate('cowId', 'tagNumber name')
-      .populate('shedId', 'shedNumber name')
+      .populate('cowId', 'tag_id calf_name')
+      .populate('shedId', 'shedNumber shedName')
       .populate('recordedBy', 'name email')
       .sort({ transactionDate: -1, createdAt: -1 });
 
@@ -810,8 +845,8 @@ class MedicalService {
     })
       .populate('itemId', 'itemName itemCode category unit')
       .populate('gaushalaId', 'gaushalaName')
-      .populate('cowId', 'tagNumber name')
-      .populate('shedId', 'shedNumber name')
+      .populate('cowId', 'tag_id calf_name')
+      .populate('shedId', 'shedNumber shedName')
       .populate('recordedBy', 'name email');
 
     if (!transaction) {

@@ -5,6 +5,7 @@ const AppError = require('../utils/AppError');
 const Gaushala = require('../models/Gaushala');
 const Cow = require('../models/cow.model');
 const { isSuperAdmin, isAdmin } = require('../utils/roles');
+const { parseRequiredFilterFlag } = require('../validators/cow.validator');
 
 /**
  * Controller to handle POST /api/v1/cows
@@ -53,8 +54,13 @@ const getCows = asyncHandler(async (req, res) => {
     throw new AppError('Gaushala not found', 404);
   }
 
+  const isMilking = parseRequiredFilterFlag(req.query.isMilking, 'isMilking');
+  const isPregnant = parseRequiredFilterFlag(req.query.isPregnant, 'isPregnant');
+
   const result = await cowService.getCowsByGender({
     ...req.query,
+    isMilking,
+    isPregnant,
     gaushala_id: trimmedGaushalaId,
   });
 
@@ -368,8 +374,8 @@ const resolveReportParams = (req) => {
     throw new AppError('Invalid Gaushala Id format', 400);
   }
 
-  const typeId = req.query.typeId || req.query.type_id || null;
-  const typeName = req.query.typeName || req.query.type_name || req.query.type || null;
+  const isMilking = parseRequiredFilterFlag(req.query.isMilking, 'isMilking');
+  const isPregnant = parseRequiredFilterFlag(req.query.isPregnant, 'isPregnant');
   const shedId = req.query.shedId || req.query.shed_id || null;
   const shedNumber = req.query.shedNumber || req.query.shed_number || null;
   const date = req.query.date || null;
@@ -378,18 +384,10 @@ const resolveReportParams = (req) => {
     throw new AppError('Invalid shedId format', 400);
   }
 
-  // If `type` was passed as a 24-hex ObjectId, treat it as typeId
-  let resolvedTypeId = typeId;
-  let resolvedTypeName = typeName;
-  if (!resolvedTypeId && resolvedTypeName && mongoose.Types.ObjectId.isValid(resolvedTypeName) && /^[0-9a-fA-F]{24}$/.test(resolvedTypeName.trim())) {
-    resolvedTypeId = resolvedTypeName.trim();
-    resolvedTypeName = null;
-  }
-
   return {
     gaushalaId: trimmedGaushalaId,
-    typeId: resolvedTypeId,
-    typeName: resolvedTypeName,
+    isMilking,
+    isPregnant,
     shedId,
     shedNumber,
     date,
@@ -443,6 +441,70 @@ const exportCowPregnantReportExcel = asyncHandler(async (req, res) => {
   res.send(buffer);
 });
 
+/**
+ * Controller to handle GET /api/v1/cows/delivery-report
+ */
+const getCowDeliveryReport = asyncHandler(async (req, res) => {
+  const params = resolveReportParams(req);
+  if (req.query.cowId && !mongoose.Types.ObjectId.isValid(req.query.cowId)) {
+    throw new AppError('Invalid cowId format', 400);
+  }
+  const report = await cowService.getCowDeliveryReport({
+    ...params,
+    cowId: req.query.cowId || null,
+    startDate: req.query.startDate || null,
+    endDate: req.query.endDate || null,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Cow delivery report fetched successfully',
+    data: report,
+  });
+});
+
+/**
+ * Controller to handle GET /api/v1/cows/abortion-report
+ */
+const getCowAbortionReport = asyncHandler(async (req, res) => {
+  const params = resolveReportParams(req);
+  if (req.query.cowId && !mongoose.Types.ObjectId.isValid(req.query.cowId)) {
+    throw new AppError('Invalid cowId format', 400);
+  }
+  const report = await cowService.getCowAbortionReport({
+    ...params,
+    cowId: req.query.cowId || null,
+    startDate: req.query.startDate || null,
+    endDate: req.query.endDate || null,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Cow abortion report fetched successfully',
+    data: report,
+  });
+});
+
+/**
+ * Controller to handle GET /api/v1/cows/reproduction-report
+ */
+const getCowReproductionReport = asyncHandler(async (req, res) => {
+  const params = resolveReportParams(req);
+  if (req.query.cowId && !mongoose.Types.ObjectId.isValid(req.query.cowId)) {
+    throw new AppError('Invalid cowId format', 400);
+  }
+  const report = await cowService.getCowReproductionReport({
+    ...params,
+    cowId: req.query.cowId || null,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Cow reproduction report fetched successfully',
+    data: report,
+  });
+});
+
 module.exports = {
   addCow,
   updateCow,
@@ -457,5 +519,8 @@ module.exports = {
   getShedTransferHistory,
   getCowPregnantReport,
   exportCowPregnantReportExcel,
+  getCowDeliveryReport,
+  getCowAbortionReport,
+  getCowReproductionReport,
 };
 

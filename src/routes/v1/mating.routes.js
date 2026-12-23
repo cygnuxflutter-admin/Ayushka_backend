@@ -4,9 +4,14 @@ const {
   validateRecordMating,
   validateUpdatePDStatus,
   validateRecordCalving,
+  validateRecordAbortion,
   validateUpdateMating,
+  validateRecordDirectPregnancy,
+  validateRecordDirectCalving,
 } = require('../../validators/mating.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const CowMating = require('../../models/CowMating');
 
 const router = express.Router();
 
@@ -28,6 +33,22 @@ router.get(
   matingController.getPendingPDAlerts,
 );
 
+// Direct pregnancy entry (without heat or mating record)
+router.post(
+  '/direct-pregnancy',
+  checkPermission('MATING_MGMT', 'MATING_LIST', 'add'),
+  validateRecordDirectPregnancy,
+  matingController.recordDirectPregnancy,
+);
+
+// Direct calving / delivery entry (without heat or mating record)
+router.post(
+  '/direct-calving',
+  checkPermission('MATING_MGMT', 'MATING_LIST', 'add'),
+  validateRecordDirectCalving,
+  matingController.recordDirectCalving,
+);
+
 // ==========================================
 // CRUD & STATUS ENDPOINTS
 // ==========================================
@@ -43,6 +64,7 @@ router.get(
 router.get(
   '/:id',
   checkPermission('MATING_MGMT', 'MATING_LIST', 'view'),
+  requireRecordAccess(CowMating),
   matingController.getMatingById,
 );
 
@@ -58,6 +80,7 @@ router.post(
 router.post(
   '/:id/update',
   checkPermission('MATING_MGMT', 'MATING_LIST', 'edit'),
+  requireRecordAccess(CowMating),
   validateUpdateMating,
   matingController.updateMating,
 );
@@ -66,6 +89,7 @@ router.post(
 router.post(
   '/:id/pd-status',
   checkPermission('MATING_MGMT', 'MATING_LIST', 'edit'),
+  requireRecordAccess(CowMating),
   validateUpdatePDStatus,
   matingController.updatePDStatus,
 );
@@ -74,14 +98,25 @@ router.post(
 router.post(
   '/:id/calving',
   checkPermission('MATING_MGMT', 'MATING_LIST', 'edit'),
+  requireRecordAccess(CowMating),
   validateRecordCalving,
   matingController.recordCalving,
+);
+
+// Record abortion
+router.post(
+  '/:id/abortion',
+  checkPermission('MATING_MGMT', 'MATING_LIST', 'edit'),
+  requireRecordAccess(CowMating),
+  validateRecordAbortion,
+  matingController.recordAbortion,
 );
 
 // Delete mating record (soft delete)
 router.post(
   '/:id/delete',
   checkPermission('MATING_MGMT', 'MATING_LIST', 'delete'),
+  requireRecordAccess(CowMating),
   matingController.deleteMating,
 );
 

@@ -95,7 +95,7 @@ const refreshToken = asyncHandler(async (req, res) => {
 		throw new AppError('Invalid or expired refresh token', 401);
 	}
 
-	if (!claims?.userId || !mongoose.isValidObjectId(claims.userId)) {
+	if (claims?.type !== 'refresh' || !claims.userId || !mongoose.isValidObjectId(claims.userId)) {
 		throw new AppError('Invalid or expired refresh token', 401);
 	}
 

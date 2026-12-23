@@ -197,6 +197,34 @@ const matingPaths = {
       },
     },
   },
+  '/api/v1/matings/{id}/abortion': {
+    post: {
+      tags: ['Cow Mating Management'],
+      summary: 'Record abortion event for a mating / pregnancy',
+      operationId: 'recordAbortion',
+      security: [{ BearerAuth: [] }],
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              properties: {
+                abortionDate: { type: 'string', example: '2027-02-15' },
+                abortionReason: { type: 'string', example: 'Early embryonic loss / infection' },
+                remarks: { type: 'string', example: 'Veterinary checkup completed' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': { description: 'Abortion recorded successfully' },
+      },
+    },
+  },
   '/api/v1/matings/{id}/delete': {
     post: {
       tags: ['Cow Mating Management'],
@@ -208,6 +236,65 @@ const matingPaths = {
       ],
       responses: {
         '200': { description: 'Mating record deleted successfully' },
+      },
+    },
+  },
+  '/api/v1/matings/direct-pregnancy': {
+    post: {
+      tags: ['Cow Mating Management'],
+      summary: 'Record pregnancy directly without prior heat or mating record',
+      operationId: 'recordDirectPregnancy',
+      security: [{ BearerAuth: [] }],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['cowId'],
+              properties: {
+                gaushalaId: { type: 'string', example: '64a1b2c3d4e5f6a7b8c9d0e1' },
+                cowId: { type: 'string', example: '64a1b2c3d4e5f6a7b8c9d0e2' },
+                pregnancyDate: { type: 'string', example: '2026-10-01' },
+                pregnancyMonths: { type: 'number', example: 3 },
+                expectedCalvingDate: { type: 'string', example: '2027-07-10' },
+                pdPerformedBy: { type: 'string', example: 'Dr. Patel' },
+                remarks: { type: 'string', example: 'Direct pregnancy entry' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '201': { description: 'Pregnancy recorded successfully' },
+      },
+    },
+  },
+  '/api/v1/matings/direct-calving': {
+    post: {
+      tags: ['Cow Mating Management'],
+      summary: 'Record calving / delivery directly without prior heat or mating record',
+      operationId: 'recordDirectCalving',
+      security: [{ BearerAuth: [] }],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['cowId'],
+              properties: {
+                gaushalaId: { type: 'string', example: '64a1b2c3d4e5f6a7b8c9d0e1' },
+                cowId: { type: 'string', example: '64a1b2c3d4e5f6a7b8c9d0e2' },
+                actualCalvingDate: { type: 'string', example: '2026-12-19' },
+                remarks: { type: 'string', example: 'Direct delivery entry' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '201': { description: 'Delivery / calving recorded successfully' },
       },
     },
   },

@@ -8,6 +8,9 @@ const {
   validateStockAdjustment,
 } = require('../../validators/feed.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const FeedItem = require('../../models/FeedItem');
+const FeedStockTransaction = require('../../models/FeedStockTransaction');
 
 const router = express.Router();
 
@@ -33,6 +36,7 @@ router.get(
 router.get(
   '/items/:id',
   checkPermission('FEED_STOCK', 'FEED_ITEMS', 'view'),
+  requireRecordAccess(FeedItem),
   feedController.getFeedItemById,
 );
 
@@ -48,6 +52,7 @@ router.post(
 router.post(
   '/items/:id/update',
   checkPermission('FEED_STOCK', 'FEED_ITEMS', 'edit'),
+  requireRecordAccess(FeedItem),
   validateUpdateFeedItem,
   feedController.updateFeedItem,
 );
@@ -56,6 +61,7 @@ router.post(
 router.post(
   '/items/:id/delete',
   checkPermission('FEED_STOCK', 'FEED_ITEMS', 'delete'),
+  requireRecordAccess(FeedItem),
   feedController.deleteFeedItem,
 );
 
@@ -105,6 +111,7 @@ router.get(
 router.get(
   '/transactions/:id',
   checkPermission('FEED_STOCK', 'STOCK_TRANSACTION', 'view'),
+  requireRecordAccess(FeedStockTransaction),
   feedController.getTransactionById,
 );
 

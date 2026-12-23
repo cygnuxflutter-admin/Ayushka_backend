@@ -22,7 +22,7 @@ const cowMatingSchema = new mongoose.Schema(
     },
     matingDate: {
       type: String,
-      required: [true, 'Mating date is required (YYYY-MM-DD)'],
+      default: '',
       trim: true,
       index: true,
     },
@@ -34,10 +34,19 @@ const cowMatingSchema = new mongoose.Schema(
     matingType: {
       type: String,
       enum: {
-        values: ['NATURAL', 'ARTIFICIAL'],
-        message: 'Mating type must be NATURAL or ARTIFICIAL',
+        values: ['NATURAL', 'ARTIFICIAL', 'DIRECT', 'UNKNOWN'],
+        message: 'Mating type must be NATURAL, ARTIFICIAL, DIRECT, or UNKNOWN',
       },
-      required: [true, 'Mating type is required'],
+      default: 'UNKNOWN',
+      index: true,
+    },
+    entrySource: {
+      type: String,
+      enum: {
+        values: ['MATING', 'DIRECT_PREGNANCY', 'DIRECT_DELIVERY', 'IMPORT'],
+        message: 'Entry source must be MATING, DIRECT_PREGNANCY, DIRECT_DELIVERY, or IMPORT',
+      },
+      default: 'MATING',
       index: true,
     },
     // If NATURAL mating:
@@ -107,6 +116,11 @@ const cowMatingSchema = new mongoose.Schema(
       default: null,
       trim: true,
     },
+    pregnancyDate: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     pdResult: {
       type: String,
       enum: {
@@ -128,6 +142,16 @@ const cowMatingSchema = new mongoose.Schema(
     actualCalvingDate: {
       type: String,
       default: null,
+      trim: true,
+    },
+    abortionDate: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    abortionReason: {
+      type: String,
+      default: '',
       trim: true,
     },
     remarks: {

@@ -92,7 +92,7 @@ class TreatmentService {
     }
 
     // Validate Cow
-    const cow = await Cow.findOne({ _id: cowId, isDelete: false });
+    const cow = await Cow.findOne({ _id: cowId, gaushala_id: gaushalaId, isDelete: false });
     if (!cow) {
       throw new AppError('Cow not found or has been deleted', 404);
     }

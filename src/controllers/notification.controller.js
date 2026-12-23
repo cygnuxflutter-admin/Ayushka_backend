@@ -1,14 +1,14 @@
 const notificationService = require('../services/notification.service');
 const asyncHandler = require('../utils/asyncHandler');
 const AppError = require('../utils/AppError');
+const { resolveGaushalaId } = require('../utils/roles');
 
 /**
  * Controller for In-App Notifications
  */
 
 const getNotifications = asyncHandler(async (req, res) => {
-  const gaushalaId =
-    req.query.gaushalaId || req.query.gaushala_id || req.user?.gaushalaId;
+  const gaushalaId = resolveGaushalaId(req);
 
   if (!gaushalaId) {
     throw new AppError('gaushalaId is required', 400);
@@ -31,8 +31,7 @@ const getNotifications = asyncHandler(async (req, res) => {
 });
 
 const getUnreadCount = asyncHandler(async (req, res) => {
-  const gaushalaId =
-    req.query.gaushalaId || req.query.gaushala_id || req.user?.gaushalaId;
+  const gaushalaId = resolveGaushalaId(req);
 
   if (!gaushalaId) {
     throw new AppError('gaushalaId is required', 400);
@@ -62,12 +61,7 @@ const markAsRead = asyncHandler(async (req, res) => {
 });
 
 const markAllAsRead = asyncHandler(async (req, res) => {
-  const gaushalaId =
-    req.body.gaushalaId ||
-    req.body.gaushala_id ||
-    req.query.gaushalaId ||
-    req.query.gaushala_id ||
-    req.user?.gaushalaId;
+  const gaushalaId = resolveGaushalaId(req);
 
   if (!gaushalaId) {
     throw new AppError('gaushalaId is required', 400);

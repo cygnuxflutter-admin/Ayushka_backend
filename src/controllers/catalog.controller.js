@@ -4,7 +4,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const User = require('../models/User');
 const Gaushala = require('../models/Gaushala');
 const Cow = require('../models/cow.model');
-const { isSuperAdmin, isAdmin } = require('../utils/roles');
+const { isSuperAdmin, isAdmin, isAdminOrSuperAdmin } = require('../utils/roles');
 
 const createCatalogController = (Model, field, userReference, label, options = {}) => {
   const fields = Array.isArray(field) ? field : [field];
@@ -60,6 +60,13 @@ const createCatalogController = (Model, field, userReference, label, options = {
       return req.query.gaushala_id.trim();
     }
     return null;
+  };
+
+  // Only Admin / Superadmin may create, rename or delete an admin-level role
+  const assertCanManageAdminRole = (user, ...roles) => {
+    if (isRoleModel && !isAdminOrSuperAdmin(user) && roles.some((role) => isAdminOrSuperAdmin(role))) {
+      throw new AppError('Access denied: Only an Admin can manage the Admin role', 403);
+    }
   };
 
   return {
@@ -137,6 +144,7 @@ const createCatalogController = (Model, field, userReference, label, options = {
           throw new AppError('Access denied: Cannot create Superadmin role', 403);
         }
       }
+      assertCanManageAdminRole(user, values.roleName);
 
       if (user && !isSuperAdmin(user) && user.gaushalaId && (Model.schema.paths.gaushalaId || Model.schema.paths.gaushala_id)) {
         const userGaushalaStr = (user.gaushalaId._id || user.gaushalaId).toString();
@@ -249,6 +257,7 @@ const createCatalogController = (Model, field, userReference, label, options = {
             throw new AppError('Access denied: Cannot assign Superadmin role', 403);
           }
         }
+        assertCanManageAdminRole(user, existingRecord, values.roleName);
       }
 
       if (user && !isSuperAdmin(user) && user.gaushalaId && (Model.schema.paths.gaushalaId || Model.schema.paths.gaushala_id)) {
@@ -345,6 +354,7 @@ const createCatalogController = (Model, field, userReference, label, options = {
           }
           throw new AppError('Superadmin role cannot be deleted', 403);
         }
+        assertCanManageAdminRole(user, record);
       }
 
       if (user && !isSuperAdmin(user) && user.gaushalaId && (Model.schema.paths.gaushalaId || Model.schema.paths.gaushala_id)) {
@@ -365,7 +375,7 @@ const createCatalogController = (Model, field, userReference, label, options = {
 
       // If deleting a Shed, check if any cow is currently assigned to it
       if (label === 'Shed') {
-        const cowInShed = await Cow.exists({ shed_id: record._id, isDeleted: false });
+        const cowInShed = await Cow.exists({ shed_id: record._id, isDelete: { $ne: true } });
         if (cowInShed) {
           throw new AppError('Shed is in use by one or more cows', 409);
         }

@@ -41,6 +41,16 @@ const schema = new Schema(
       type: Boolean,
     },
 
+    isMilking: {
+      type: Boolean,
+      default: false,
+    },
+
+    isPregnant: {
+      type: Boolean,
+      default: false,
+    },
+
     breedingStatus: {
       type: String,
       enum: ['OPEN', 'IN_HEAT', 'MATED', 'PREGNANT', 'CALVED', 'DRY'],
@@ -97,11 +107,6 @@ const schema = new Schema(
       type: Schema.Types.ObjectId,
       ref: 'Cow',
       default: null,
-    },
-
-    delivery_time: {
-      type: String,
-      default: '',
     },
 
     isDied: {

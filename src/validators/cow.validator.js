@@ -14,6 +14,42 @@ const isValidObjectId = (value) => {
   return false;
 };
 
+const parseOptionalBoolean = (value, fieldName) => {
+  if (value === undefined || value === null) {
+    return { provided: false, value: undefined };
+  }
+  if (typeof value === 'boolean') {
+    return { provided: true, value };
+  }
+  if (value === 'true' || value === 'false') {
+    return { provided: true, value: value === 'true' };
+  }
+  return { error: `${fieldName} must be a boolean (true or false)` };
+};
+
+/**
+ * Validates and normalizes a mandatory boolean-or-'all' filter flag ('true', 'false', 'all').
+ *
+ * @param {*} value
+ * @param {string} fieldName
+ * @returns {'true'|'false'|'all'}
+ */
+const parseRequiredFilterFlag = (value, fieldName) => {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    throw new AppError(`${fieldName} is required (true, false, or all)`, 400);
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true' || normalized === 'false' || normalized === 'all') {
+      return normalized;
+    }
+  }
+  throw new AppError(`${fieldName} must be one of: true, false, all`, 400);
+};
+
 const validateAddCow = (req, res, next) => {
   const body = req.body;
   if (!body || typeof body !== 'object') {
@@ -115,6 +151,15 @@ const validateAddCow = (req, res, next) => {
 
   // 4. Sanitize and construct validated data
   // Strictly enforce isDeleted: false, omit createdAt/updatedAt
+  const isMilkingParsed = parseOptionalBoolean(body.isMilking, 'isMilking');
+  if (isMilkingParsed.error) {
+    return next(new AppError(isMilkingParsed.error, 400));
+  }
+  const isPregnantParsed = parseOptionalBoolean(body.isPregnant, 'isPregnant');
+  if (isPregnantParsed.error) {
+    return next(new AppError(isPregnantParsed.error, 400));
+  }
+
   const sanitizedData = {
     breed: body.breed,
     gaushala_id,
@@ -133,6 +178,8 @@ const validateAddCow = (req, res, next) => {
       typeof body.isFemale === 'boolean'
         ? body.isFemale
         : body.isFemale === 'true',
+    isMilking: isMilkingParsed.provided ? isMilkingParsed.value : false,
+    isPregnant: isPregnantParsed.provided ? isPregnantParsed.value : false,
     addedBy,
     calf_weight:
       body.calf_weight !== undefined &&
@@ -152,10 +199,6 @@ const validateAddCow = (req, res, next) => {
       body.sair_id && body.sair_id.toString().trim() !== ''
         ? body.sair_id
         : null,
-    delivery_time:
-      typeof body.delivery_time === 'string'
-        ? body.delivery_time.trim()
-        : (body.delivery_time || ''),
     send_died_date:
       typeof body.send_died_date === 'string'
         ? body.send_died_date.trim()
@@ -241,14 +284,14 @@ const validateUpdateCow = (req, res, next) => {
     sanitizedData.tag_id = body.tag_id.trim();
   }
 
-  // 3. Validate isFemale if provided
-  if (body.isFemale !== undefined && body.isFemale !== null) {
-    if (typeof body.isFemale === 'boolean') {
-      sanitizedData.isFemale = body.isFemale;
-    } else if (body.isFemale === 'true' || body.isFemale === 'false') {
-      sanitizedData.isFemale = body.isFemale === 'true';
-    } else {
-      return next(new AppError('isFemale must be a boolean (true or false)', 400));
+  // 3. Validate isFemale, isMilking, isPregnant if provided
+  for (const fieldName of ['isFemale', 'isMilking', 'isPregnant']) {
+    const parsed = parseOptionalBoolean(body[fieldName], fieldName);
+    if (parsed.error) {
+      return next(new AppError(parsed.error, 400));
+    }
+    if (parsed.provided) {
+      sanitizedData[fieldName] = parsed.value;
     }
   }
 
@@ -265,7 +308,6 @@ const validateUpdateCow = (req, res, next) => {
     'calf_name',
     'dob',
     'purchase_date',
-    'delivery_time',
     'send_died_date',
     'avatarUrl',
     'remark',
@@ -406,5 +448,6 @@ module.exports = {
   validateUpdateCow,
   validateShedTransfer,
   isValidObjectId,
+  parseRequiredFilterFlag,
 };
 

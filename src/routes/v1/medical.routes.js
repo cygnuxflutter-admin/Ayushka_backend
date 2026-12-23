@@ -8,6 +8,9 @@ const {
   validateStockAdjustment,
 } = require('../../validators/medical.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const MedicalItem = require('../../models/MedicalItem');
+const MedicalStockTransaction = require('../../models/MedicalStockTransaction');
 
 const router = express.Router();
 
@@ -47,6 +50,7 @@ router.get(
 router.get(
   '/items/:id',
   checkPermission('MEDICAL_STOCK', 'MEDICAL_ITEMS', 'view'),
+  requireRecordAccess(MedicalItem),
   medicalController.getMedicalItemById,
 );
 
@@ -62,6 +66,7 @@ router.post(
 router.post(
   '/items/:id/update',
   checkPermission('MEDICAL_STOCK', 'MEDICAL_ITEMS', 'edit'),
+  requireRecordAccess(MedicalItem),
   validateUpdateMedicalItem,
   medicalController.updateMedicalItem,
 );
@@ -70,6 +75,7 @@ router.post(
 router.post(
   '/items/:id/delete',
   checkPermission('MEDICAL_STOCK', 'MEDICAL_ITEMS', 'delete'),
+  requireRecordAccess(MedicalItem),
   medicalController.deleteMedicalItem,
 );
 
@@ -119,6 +125,7 @@ router.get(
 router.get(
   '/transactions/:id',
   checkPermission('MEDICAL_STOCK', 'STOCK_TRANSACTION', 'view'),
+  requireRecordAccess(MedicalStockTransaction),
   medicalController.getTransactionById,
 );
 

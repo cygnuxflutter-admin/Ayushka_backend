@@ -48,6 +48,21 @@ const recordCalving = asyncHandler(async (req, res) => {
 });
 
 /**
+ * Record abortion event
+ */
+const recordAbortion = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const data = req.validatedData || req.body;
+  const result = await matingService.recordAbortion(id, data, req.user);
+
+  res.status(200).json({
+    success: true,
+    message: 'Abortion record saved successfully',
+    data: result,
+  });
+});
+
+/**
  * Update existing mating details
  */
 const updateMating = asyncHandler(async (req, res) => {
@@ -148,14 +163,45 @@ const getPendingPDAlerts = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Record pregnancy directly without prior heat or mating entry
+ */
+const recordDirectPregnancy = asyncHandler(async (req, res) => {
+  const data = req.validatedData || req.body;
+  const result = await matingService.recordDirectPregnancy(data, req.user);
+
+  res.status(201).json({
+    success: true,
+    message: 'Pregnancy recorded successfully',
+    data: result,
+  });
+});
+
+/**
+ * Record calving / delivery directly without prior heat or mating entry
+ */
+const recordDirectCalving = asyncHandler(async (req, res) => {
+  const data = req.validatedData || req.body;
+  const result = await matingService.recordDirectCalving(data, req.user);
+
+  res.status(201).json({
+    success: true,
+    message: 'Delivery / calving recorded successfully',
+    data: result,
+  });
+});
+
 module.exports = {
   recordMating,
   updatePDStatus,
   recordCalving,
+  recordAbortion,
   updateMating,
   getMatingList,
   getMatingById,
   deleteMating,
   getRepeatBreederAlerts,
   getPendingPDAlerts,
+  recordDirectPregnancy,
+  recordDirectCalving,
 };

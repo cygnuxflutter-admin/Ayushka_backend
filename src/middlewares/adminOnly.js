@@ -23,7 +23,12 @@ const adminOnly = asyncHandler(async (req, res, next) => {
     throw new AppError('Invalid or expired access token', 401);
   }
 
-  if (typeof claims.userId !== 'string' || !mongoose.isValidObjectId(claims.userId)) {
+  // Refresh tokens must not work as access tokens
+  if (
+    claims.type === 'refresh' ||
+    typeof claims.userId !== 'string' ||
+    !mongoose.isValidObjectId(claims.userId)
+  ) {
     throw new AppError('Invalid or expired access token', 401);
   }
 

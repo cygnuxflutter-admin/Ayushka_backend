@@ -7,6 +7,8 @@ const {
   validateWorkerLeave,
 } = require('../../validators/worker.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const Worker = require('../../models/Worker');
 
 const router = express.Router();
 
@@ -32,6 +34,7 @@ router.get(
 router.get(
   '/:id',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'view'),
+  requireRecordAccess(Worker),
   workerController.getWorkerById,
 );
 
@@ -47,6 +50,7 @@ router.post(
 router.post(
   '/:id/update',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'edit'),
+  requireRecordAccess(Worker),
   validateUpdateWorker,
   workerController.updateWorker,
 );
@@ -55,6 +59,7 @@ router.post(
 router.post(
   '/:id/status',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'edit'),
+  requireRecordAccess(Worker),
   validateWorkerStatus,
   workerController.toggleWorkerStatus,
 );
@@ -63,6 +68,7 @@ router.post(
 router.post(
   '/:id/leave',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'edit'),
+  requireRecordAccess(Worker),
   validateWorkerLeave,
   workerController.markWorkerLeft,
 );
@@ -71,6 +77,7 @@ router.post(
 router.post(
   '/:id/delete',
   checkPermission('WORKER_MGMT', 'WORKER_LIST', 'delete'),
+  requireRecordAccess(Worker),
   workerController.deleteWorker,
 );
 

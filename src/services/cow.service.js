@@ -9,6 +9,8 @@ const ShedTransferHistory = require('../models/ShedTransferHistory');
 const CowMating = require('../models/CowMating');
 const AppError = require('../utils/AppError');
 const { isSuperAdmin, isAdmin } = require('../utils/roles');
+const { parseRequiredFilterFlag } = require('../validators/cow.validator');
+const { calculateDiffYYMMDD, getTodayDateString, parseExcelDate, readWorkbook } = require('../utils/date');
 
 /**
  * Service to add a new cow.
@@ -101,13 +103,14 @@ const addCow = async (cowData, user = null) => {
       dob: cowData.dob || '',
       calf_name: cowData.calf_name || '',
       isFemale: cowData.isFemale,
+      isMilking: Boolean(cowData.isMilking),
+      isPregnant: Boolean(cowData.isPregnant),
       isDelete: false,
       addedBy: cowData.addedBy,
       calf_weight: cowData.calf_weight ?? 0,
       avatarUrl: cowData.avatarUrl || '',
       dam_id: cowData.dam_id || null,
       sair_id: cowData.sair_id || null,
-      delivery_time: cowData.delivery_time || '',
       send_died_date: cowData.send_died_date || '',
       purchase_date: cowData.purchase_date || '',
       remark: cowData.remark || '',
@@ -138,16 +141,35 @@ const addCow = async (cowData, user = null) => {
 };
 
 /**
+ * Helper to apply isMilking and isPregnant filters to a MongoDB Cow query.
+ *
+ * @param {Object} targetQuery
+ * @param {{ isMilking?: string|boolean, isPregnant?: string|boolean }} flags
+ */
+const applyMilkingPregnantFilters = (targetQuery, { isMilking, isPregnant } = {}) => {
+  // Milking status filter (if 'true'/'false'/boolean, omitted or 'all' includes all)
+  if (typeof isMilking !== 'undefined' && isMilking !== 'all' && isMilking !== '') {
+    const isMilkingVal = isMilking === 'true' || isMilking === true;
+    targetQuery.isMilking = isMilkingVal ? true : { $ne: true };
+  }
+
+  // Pregnant status filter (if 'true'/'false'/boolean, omitted or 'all' includes all)
+  if (typeof isPregnant !== 'undefined' && isPregnant !== 'all' && isPregnant !== '') {
+    const isPregnantVal = isPregnant === 'true' || isPregnant === true;
+    targetQuery.isPregnant = isPregnantVal ? true : { $ne: true };
+  }
+};
+
+/**
  * Helper to construct Cow filter query
  */
 const buildCowQuery = (query = {}) => {
-  const { gaushala_id, shed_id, breed, type, isActive, isDelete, isDeleted, isDied, search } = query;
+  const { gaushala_id, shed_id, breed, isActive, isDelete, isDeleted, isDied, isMilking, isPregnant, search } = query;
   const baseQuery = {};
 
   if (gaushala_id) baseQuery.gaushala_id = gaushala_id;
   if (shed_id) baseQuery.shed_id = shed_id;
   if (breed) baseQuery.breed = breed;
-  if (type) baseQuery.type = type;
 
   // Active status filter (if 'true'/'false'/boolean, omitted or 'all' includes all)
   if (typeof isActive !== 'undefined' && isActive !== 'all' && isActive !== '') {
@@ -175,6 +197,8 @@ const buildCowQuery = (query = {}) => {
       baseQuery.isDied = { $ne: true };
     }
   }
+
+  applyMilkingPregnantFilters(baseQuery, { isMilking, isPregnant });
 
   // Search by tag_id or calf_name if provided
   if (search && typeof search === 'string' && search.trim()) {
@@ -270,17 +294,8 @@ const getCowsByGender = async (query = {}) => {
 
 const XLSX = require('xlsx');
 
-const parseDateValue = (val) => {
-  if (!val) return '';
-  if (val instanceof Date) {
-    return val.toISOString().split('T')[0];
-  }
-  if (typeof val === 'number') {
-    const date = new Date((val - (25567 + 2)) * 86400 * 1000);
-    return date.toISOString().split('T')[0];
-  }
-  return String(val).trim();
-};
+// Unrecognised text is kept as typed
+const parseDateValue = (val) => (val ? parseExcelDate(val) || String(val).trim() : '');
 
 const parseBooleanField = (val) => {
   if (typeof val === 'boolean') return val;
@@ -303,7 +318,7 @@ const importCowsFromExcel = async ({ fileBuffer, addedBy, defaultGaushalaId = nu
 
   let workbook;
   try {
-    workbook = XLSX.read(fileBuffer, { type: 'buffer', cellDates: true });
+    workbook = readWorkbook(fileBuffer);
   } catch (err) {
     throw new AppError('Failed to parse Excel file. Please ensure it is a valid .xlsx or .xls file.', 400);
   }
@@ -503,8 +518,69 @@ const importCowsFromExcel = async ({ fileBuffer, addedBy, defaultGaushalaId = nu
     const calf_weight = !isNaN(Number(row.calf_weight ?? row.calfWeight)) ? Number(row.calf_weight ?? row.calfWeight) : 0;
     const dob = parseDateValue(row.dob || row.DOB);
     const purchase_date = parseDateValue(row.purchase_date || row.purchaseDate);
-    const delivery_time = String(row.delivery_time || row.deliveryTime || '').trim();
     const remark = String(row.remark || row.remarks || row['Remark'] || row['Remarks'] || '').trim();
+
+    // 8. Optional reproduction / pregnancy / delivery fields (for direct import without mating/heat)
+    const rawBreedingStatus = String(
+      row.breedingStatus || row.breeding_status || row['Breeding Status'] || '',
+    )
+      .trim()
+      .toUpperCase();
+    const allowedBreedingStatuses = ['OPEN', 'IN_HEAT', 'MATED', 'PREGNANT', 'CALVED', 'DRY'];
+    const pregnancyDate = parseDateValue(
+      row.pregnancyDate || row.pregnancy_date || row.pdDate || row.pd_date || row['Pregnancy Date'],
+    );
+    const expectedCalvingDate = parseDateValue(
+      row.expectedCalvingDate || row.expected_calving_date || row['Expected Calving Date'],
+    );
+    const actualCalvingDate = parseDateValue(
+      row.actualCalvingDate ||
+        row.actual_calving_date ||
+        row.lastCalvingDate ||
+        row.last_calving_date ||
+        row.calvingDate ||
+        row.calving_date ||
+        row['Actual Calving Date'] ||
+        row['Last Calving Date'],
+    );
+
+    let breedingStatus = allowedBreedingStatuses.includes(rawBreedingStatus)
+      ? rawBreedingStatus
+      : 'OPEN';
+
+    if (isFemale) {
+      if (actualCalvingDate && breedingStatus === 'OPEN') {
+        breedingStatus = 'CALVED';
+      } else if ((pregnancyDate || expectedCalvingDate) && breedingStatus === 'OPEN') {
+        breedingStatus = 'PREGNANT';
+      }
+    } else {
+      breedingStatus = 'OPEN';
+    }
+
+    const reproductionMeta =
+      isFemale &&
+      (breedingStatus === 'PREGNANT' ||
+        breedingStatus === 'CALVED' ||
+        pregnancyDate ||
+        actualCalvingDate)
+        ? {
+            breedingStatus,
+            pregnancyDate: pregnancyDate || '',
+            expectedCalvingDate: expectedCalvingDate || '',
+            actualCalvingDate: actualCalvingDate || '',
+          }
+        : null;
+
+    const rawIsMilking = row.isMilking ?? row.is_milking ?? row['Is Milking'] ?? row['Milking'];
+    const parsedIsMilking = rawIsMilking !== undefined && rawIsMilking !== '' ? parseBooleanField(rawIsMilking) : null;
+    const isMilking = parsedIsMilking !== null ? parsedIsMilking : false;
+
+    const rawIsPregnant = row.isPregnant ?? row.is_pregnant ?? row['Is Pregnant'] ?? row['Pregnant'];
+    const parsedIsPregnant = rawIsPregnant !== undefined && rawIsPregnant !== '' ? parseBooleanField(rawIsPregnant) : null;
+    const isPregnant = isFemale
+      ? (parsedIsPregnant !== null ? parsedIsPregnant : breedingStatus === 'PREGNANT')
+      : false;
 
     newTagSet.add(tagUpper);
 
@@ -516,23 +592,64 @@ const importCowsFromExcel = async ({ fileBuffer, addedBy, defaultGaushalaId = nu
       tag_id,
       calf_name,
       isFemale,
+      isMilking,
+      isPregnant,
+      breedingStatus,
       addedBy,
       calf_weight,
       dob,
       purchase_date,
-      delivery_time,
       remark,
       isActive: true,
       isDelete: false,
       isDied: false,
       rowNumber,
+      reproductionMeta,
     });
   }
 
+  const createImportedReproductionRecords = async (insertedDocs) => {
+    const matingDocs = [];
+    for (const doc of insertedDocs) {
+      const original = validCowsToInsert.find((v) => v.tag_id === doc.tag_id);
+      const meta = original?.reproductionMeta;
+      if (!meta) continue;
+
+      const isCalved = meta.breedingStatus === 'CALVED' || Boolean(meta.actualCalvingDate);
+      const isPregnant = !isCalved && (meta.breedingStatus === 'PREGNANT' || Boolean(meta.pregnancyDate));
+
+      if (!isCalved && !isPregnant) continue;
+
+      matingDocs.push({
+        gaushalaId: doc.gaushala_id,
+        cowId: doc._id,
+        heatId: null,
+        matingDate: '',
+        matingType: 'DIRECT',
+        entrySource: 'IMPORT',
+        status: isCalved ? 'CALVED' : 'PREGNANT',
+        pdResult: 'POSITIVE',
+        pdDate: meta.pregnancyDate || null,
+        pregnancyDate: meta.pregnancyDate || null,
+        expectedCalvingDate: meta.expectedCalvingDate || null,
+        actualCalvingDate: isCalved ? meta.actualCalvingDate || null : null,
+        remarks: 'Imported via Excel without mating/heat data',
+        addedBy: addedBy || null,
+      });
+    }
+
+    if (matingDocs.length > 0) {
+      await CowMating.insertMany(matingDocs, { ordered: false }).catch((err) => {
+        console.error('Failed to insert imported reproduction records:', err);
+      });
+    }
+  };
+
   if (validCowsToInsert.length > 0) {
     try {
-      const docsToInsert = validCowsToInsert.map(({ rowNumber, ...doc }) => doc);
+      const docsToInsert = validCowsToInsert.map(({ rowNumber, reproductionMeta, ...doc }) => doc);
       const insertedCows = await Cow.insertMany(docsToInsert, { ordered: false });
+      await createImportedReproductionRecords(insertedCows);
       for (let j = 0; j < insertedCows.length; j++) {
         imported.push({
           row: validCowsToInsert[j].rowNumber,
@@ -544,6 +661,7 @@ const importCowsFromExcel = async ({ fileBuffer, addedBy, defaultGaushalaId = nu
       }
     } catch (insertErr) {
       if (insertErr.insertedDocs && insertErr.insertedDocs.length > 0) {
+        await createImportedReproductionRecords(insertErr.insertedDocs);
         for (const doc of insertErr.insertedDocs) {
           const original = validCowsToInsert.find((v) => v.tag_id === doc.tag_id);
           imported.push({
@@ -623,8 +741,13 @@ const generateCowImportTemplate = async ({ gaushalaId = null, user = null } = {}
     { header: 'dob', key: 'dob', width: 15 },
     { header: 'calf_weight', key: 'calf_weight', width: 15 },
     { header: 'purchase_date', key: 'purchase_date', width: 16 },
-    { header: 'delivery_time', key: 'delivery_time', width: 16 },
     { header: 'remark', key: 'remark', width: 35 },
+    { header: 'breedingStatus', key: 'breedingStatus', width: 18 },
+    { header: 'pregnancyDate', key: 'pregnancyDate', width: 16 },
+    { header: 'expectedCalvingDate', key: 'expectedCalvingDate', width: 20 },
+    { header: 'actualCalvingDate', key: 'actualCalvingDate', width: 18 },
+    { header: 'isMilking', key: 'isMilking', width: 14 },
+    { header: 'isPregnant', key: 'isPregnant', width: 14 },
   ];
 
   // Style Header Row
@@ -668,15 +791,17 @@ const generateCowImportTemplate = async ({ gaushalaId = null, user = null } = {}
   });
 
   const genders = ['female', 'male'];
+  const booleanOptions = ['true', 'false'];
   const breedNames = allBreeds.map((b) => b.breedName).filter(Boolean);
   const typeNames = allTypes.map((t) => t.typeName).filter(Boolean);
   const gaushalaNames = allGaushalas.map((g) => g.gaushalaName).filter(Boolean);
 
-  // Set initial columns for Gender, Breeds, Types, Gaushalas
+  // Set initial columns for Gender, Breeds, Types, Gaushalas, Boolean Options
   refSheet.getCell('A1').value = 'Gender';
   refSheet.getCell('B1').value = 'Breeds';
   refSheet.getCell('C1').value = 'Cow Types';
   refSheet.getCell('D1').value = 'Gaushalas';
+  refSheet.getCell('E1').value = 'Boolean_Options';
 
   // Fill Gender
   genders.forEach((val, idx) => {
@@ -698,10 +823,15 @@ const generateCowImportTemplate = async ({ gaushalaId = null, user = null } = {}
     refSheet.getCell(`D${idx + 2}`).value = val;
   });
 
+  // Fill Boolean Options (for isMilking, isPregnant)
+  booleanOptions.forEach((val, idx) => {
+    refSheet.getCell(`E${idx + 2}`).value = val;
+  });
+
   // For each Gaushala, create a dedicated Sheds column and register an Excel Defined Name
   // This enables dynamic cascading dropdowns: Shed list changes based on selected Gaushala
   allGaushalas.forEach((g, gIdx) => {
-    const colIdx = 5 + gIdx; // starts at Col E (5)
+    const colIdx = 6 + gIdx; // starts at Col F (6)
     const colLetter = getColLetter(colIdx);
     const sanitizedGName = sanitizeName(g.gaushalaName);
 
@@ -743,6 +873,7 @@ const generateCowImportTemplate = async ({ gaushalaId = null, user = null } = {}
   const breedRange = breedNames.length > 0 ? `Dropdown_Options!$B$2:$B$${breedNames.length + 1}` : null;
   const typeRange = typeNames.length > 0 ? `Dropdown_Options!$C$2:$C$${typeNames.length + 1}` : null;
   const gaushalaRange = gaushalaNames.length > 0 ? `Dropdown_Options!$D$2:$D$${gaushalaNames.length + 1}` : null;
+  const booleanRange = `Dropdown_Options!$E$2:$E$${booleanOptions.length + 1}`;
 
   // Add Data Validations to rows 2 to 500
   for (let rowIdx = 2; rowIdx <= 500; rowIdx++) {
@@ -803,48 +934,42 @@ const generateCowImportTemplate = async ({ gaushalaId = null, user = null } = {}
         error: 'Please select a valid Shed belonging to the selected Gaushala.',
       };
     }
+
+    // Column P: isMilking
+    worksheet.getCell(`P${rowIdx}`).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: [booleanRange],
+      showErrorMessage: true,
+      errorTitle: 'Invalid isMilking Value',
+      error: 'Please select true or false from the dropdown list.',
+    };
+
+    // Column Q: isPregnant
+    worksheet.getCell(`Q${rowIdx}`).dataValidation = {
+      type: 'list',
+      allowBlank: true,
+      formulae: [booleanRange],
+      showErrorMessage: true,
+      errorTitle: 'Invalid isPregnant Value',
+      error: 'Please select true or false from the dropdown list.',
+    };
   }
 
   return await workbook.xlsx.writeBuffer();
 };
 
 /**
- * Helper to calculate time difference in YY-MM-DD format (Years-Months-Days).
- * Matches the Gaushala Ayushka format: e.g. 07-04-15 or 00-01-22.
- *
- * @param {string|Date} startDateStr Start date (e.g., DOB or calving date)
- * @param {Date|string} [endDate] Reference end date (default: today)
- * @returns {string} Formatted difference (YY-MM-DD) or empty string
+ * Copy of the records sorted by a YYYY-MM-DD field, newest first (blank dates last).
  */
-const calculateDiffYYMMDD = (startDateStr, endDate = new Date()) => {
-  if (!startDateStr || typeof startDateStr !== 'string') return '';
-  const trimmed = startDateStr.trim();
-  if (!trimmed || trimmed === '-') return '';
+const sortByDateDesc = (records, field) =>
+  [...records].sort((a, b) => (b[field] || '').localeCompare(a[field] || ''));
 
-  const start = new Date(trimmed);
-  if (isNaN(start.getTime())) return '';
-
-  const end = endDate instanceof Date ? endDate : new Date(endDate);
-  if (isNaN(end.getTime())) return '';
-
-  let years = end.getFullYear() - start.getFullYear();
-  let months = end.getMonth() - start.getMonth();
-  let days = end.getDate() - start.getDate();
-
-  if (days < 0) {
-    months -= 1;
-    const prevMonthDays = new Date(end.getFullYear(), end.getMonth(), 0).getDate();
-    days += prevMonthDays;
-  }
-  if (months < 0) {
-    years -= 1;
-    months += 12;
-  }
-  if (years < 0) return '';
-
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${pad(years)}-${pad(months)}-${pad(days)}`;
-};
+/**
+ * Date a pregnancy started. Direct entries have no mating date.
+ */
+const getPregnancyStartDate = (mating) =>
+  mating?.matingDate || mating?.pregnancyDate || mating?.pdDate || '';
 
 /**
  * Service to export complete Gaushala Cattle Records into Excel matching the uploaded template.
@@ -869,7 +994,7 @@ const exportCowsExcel = async ({ gaushalaId = null, user = null, date = null } =
 
   const referenceDate = date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
     ? new Date(date.trim())
-    : new Date();
+    : new Date(getTodayDateString());
 
   const reportDateStr = referenceDate.toISOString().split('T')[0];
 
@@ -1039,7 +1164,10 @@ const exportCowsExcel = async ({ gaushalaId = null, user = null, date = null } =
   const formatCowRowData = (cow, index) => {
     const cId = cow._id.toString();
     const cowMatings = matingsByCowId[cId] || [];
-    const calvedMatings = cowMatings.filter((m) => m.status === 'CALVED' || m.actualCalvingDate);
+    const calvedMatings = sortByDateDesc(
+      cowMatings.filter((m) => m.status === 'CALVED' || m.actualCalvingDate),
+      'actualCalvingDate',
+    );
     const cowCalves = calvesByDamId[cId] || [];
 
     // Age
@@ -1060,14 +1188,12 @@ const exportCowsExcel = async ({ gaushalaId = null, user = null, date = null } =
       lastDeliveryDate = latestCalved.actualCalvingDate;
     } else if (cowCalves[0]?.dob) {
       lastDeliveryDate = cowCalves[0].dob;
-    } else if (cow.delivery_time && /^\d{4}-\d{2}-\d{2}$/.test(cow.delivery_time.trim())) {
-      lastDeliveryDate = cow.delivery_time.trim();
     }
 
     // Delivery time elapsed (D. TIME)
     const deliveryTimeElapsed = lastDeliveryDate
       ? calculateDiffYYMMDD(lastDeliveryDate, referenceDate)
-      : cow.delivery_time || '';
+      : '';
 
     // Latest Calf status
     let calfStatus = '';
@@ -1084,12 +1210,13 @@ const exportCowsExcel = async ({ gaushalaId = null, user = null, date = null } =
       }
     }
 
-    // Pregnancy Date & Pregnancy Days
-    const pregnantMating = cowMatings.find((m) => m.status === 'PREGNANT' || m.pdResult === 'POSITIVE') || cowMatings[0];
+    // Pregnancy Date & Pregnancy Days (only for confirmed active pregnancy)
+    const pregnantMating = cowMatings.find((m) => m.status === 'PREGNANT') || null;
     let pregDate = '';
     let pregDaysElapsed = '';
-    if (pregnantMating?.matingDate) {
-      pregDate = pregnantMating.matingDate;
+    const rawPregDate = getPregnancyStartDate(pregnantMating);
+    if (rawPregDate) {
+      pregDate = rawPregDate;
       pregDaysElapsed = calculateDiffYYMMDD(pregDate, referenceDate);
     }
 
@@ -1853,20 +1980,20 @@ const formatDisplayDateDDMMYYYY = (yyyyMmDd) => {
 };
 
 /**
- * Get shed-wise cow report by type with last pregnant time (YY-MM-DD).
+ * Get shed-wise cow report filtered by isMilking and isPregnant with last pregnant time (YY-MM-DD).
  *
  * @param {Object} params
  * @param {string} params.gaushalaId
- * @param {string} [params.typeId]
- * @param {string} [params.typeName]
+ * @param {'true'|'false'|'all'} params.isMilking
+ * @param {'true'|'false'|'all'} params.isPregnant
  * @param {string} [params.shedId]
  * @param {string} [params.shedNumber]
  * @param {string} [params.date] Reference date (YYYY-MM-DD), defaults to today
  */
 const getCowPregnantReport = async ({
   gaushalaId,
-  typeId = null,
-  typeName = null,
+  isMilking,
+  isPregnant,
   shedId = null,
   shedNumber = null,
   date = null,
@@ -1874,11 +2001,13 @@ const getCowPregnantReport = async ({
   if (!gaushalaId || !mongoose.Types.ObjectId.isValid(gaushalaId)) {
     throw new AppError('Valid gaushalaId is required', 400);
   }
+  const normalizedMilking = parseRequiredFilterFlag(isMilking, 'isMilking');
+  const normalizedPregnant = parseRequiredFilterFlag(isPregnant, 'isPregnant');
 
   const referenceDateStr =
     date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
       ? date.trim()
-      : new Date().toISOString().split('T')[0];
+      : getTodayDateString();
 
   const referenceDate = new Date(`${referenceDateStr}T00:00:00.000Z`);
 
@@ -1915,35 +2044,15 @@ const getCowPregnantReport = async ({
     }
   }
 
-  // Resolve Type filter
-  let effectiveTypeId = typeId && mongoose.Types.ObjectId.isValid(typeId) ? typeId : null;
-  let resolvedType = null;
-  let typeNotFound = false;
-
-  if (!effectiveTypeId && typeName && typeof typeName === 'string' && typeName.trim()) {
-    resolvedType = await Type.findOne({
-      gaushalaId,
-      typeName: new RegExp(`^${escapeRegex(typeName.trim())}$`, 'i'),
-    })
-      .select('_id typeName')
-      .lean();
-    if (!resolvedType) {
-      typeNotFound = true;
-    } else {
-      effectiveTypeId = resolvedType._id.toString();
-    }
-  } else if (effectiveTypeId) {
-    resolvedType = await Type.findById(effectiveTypeId).select('_id typeName').lean();
-  }
-
-  if (shedNotFound || typeNotFound) {
+  if (shedNotFound) {
     return {
       gaushalaId,
       gaushalaName: gaushala.gaushalaName || '',
       date: referenceDateStr,
       displayDate: formatDisplayDateDDMMYYYY(referenceDateStr),
       filters: {
-        type: resolvedType,
+        isMilking: normalizedMilking,
+        isPregnant: normalizedPregnant,
         shed: resolvedShed,
       },
       totalCows: 0,
@@ -1961,27 +2070,37 @@ const getCowPregnantReport = async ({
   if (effectiveShedId) {
     cowQuery.shed_id = effectiveShedId;
   }
-  if (effectiveTypeId) {
-    cowQuery.type = effectiveTypeId;
-  }
+  applyMilkingPregnantFilters(cowQuery, {
+    isMilking: normalizedMilking,
+    isPregnant: normalizedPregnant,
+  });
 
   const cows = await Cow.find(cowQuery)
-    .select('tag_id calf_name type shed_id breedingStatus')
+    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant')
     .populate('type', 'typeName')
     .populate('shed_id', 'shedName shedNumber')
     .lean();
 
   const cowIds = cows.map((c) => c._id);
-  const matings = cowIds.length
-    ? await CowMating.find({
-        gaushalaId,
-        cowId: { $in: cowIds },
-        isDeleted: false,
-      })
-        .select('cowId matingDate status pdResult createdAt')
-        .sort({ matingDate: -1, createdAt: -1 })
-        .lean()
-    : [];
+  const [matings, calves] = cowIds.length
+    ? await Promise.all([
+        CowMating.find({
+          gaushalaId,
+          cowId: { $in: cowIds },
+          isDeleted: false,
+        })
+          .select('cowId matingDate pregnancyDate pdDate actualCalvingDate status pdResult createdAt')
+          .sort({ matingDate: -1, createdAt: -1 })
+          .lean(),
+        Cow.find({
+          dam_id: { $in: cowIds },
+          isDelete: { $ne: true },
+        })
+          .select('dam_id dob createdAt')
+          .sort({ dob: -1, createdAt: -1 })
+          .lean(),
+      ])
+    : [[], []];
 
   const matingsByCow = new Map();
   for (const m of matings) {
@@ -1992,15 +2111,39 @@ const getCowPregnantReport = async ({
     matingsByCow.get(key).push(m);
   }
 
-  const rawRows = cows.map((cow) => {
-    const cowMatings = matingsByCow.get(cow._id.toString()) || [];
-    const pregnantMating =
-      cowMatings.find((m) => m.status === 'PREGNANT' || m.pdResult === 'POSITIVE') ||
-      cowMatings[0] ||
-      null;
+  const calvesByDam = new Map();
+  for (const c of calves) {
+    const key = c.dam_id?.toString();
+    if (!key) continue;
+    if (!calvesByDam.has(key)) {
+      calvesByDam.set(key, []);
+    }
+    calvesByDam.get(key).push(c);
+  }
 
-    const pregDate = pregnantMating?.matingDate || '';
+  const rawRows = cows.map((cow) => {
+    const cowIdStr = cow._id.toString();
+    const cowMatings = matingsByCow.get(cowIdStr) || [];
+    const cowCalves = calvesByDam.get(cowIdStr) || [];
+
+    const pregnantMating =
+      cowMatings.find((m) => m.status === 'PREGNANT') || null;
+
+    const pregDate = getPregnancyStartDate(pregnantMating);
     const pregTime = pregDate ? calculateDiffYYMMDD(pregDate, referenceDate) : '';
+
+    const calvedMatings = sortByDateDesc(
+      cowMatings.filter((m) => m.status === 'CALVED' || Boolean(m.actualCalvingDate)),
+      'actualCalvingDate',
+    );
+
+    let lastDeliveryDate = calvedMatings[0]?.actualCalvingDate || '';
+    if (!lastDeliveryDate && cowCalves[0]?.dob) {
+      lastDeliveryDate = cowCalves[0].dob;
+    }
+    const lastDeliveryTime = lastDeliveryDate
+      ? calculateDiffYYMMDD(lastDeliveryDate, referenceDate)
+      : '';
 
     return {
       cowId: cow._id,
@@ -2020,6 +2163,11 @@ const getCowPregnantReport = async ({
       breedingStatus: cow.breedingStatus || '',
       pregDate,
       pregTime,
+      // Vetar: number of recorded deliveries, or of calves when no delivery is recorded
+      vetar: calvedMatings.length || cowCalves.length,
+      totalDeliveries: calvedMatings.length || cowCalves.length,
+      lastDeliveryDate,
+      lastDeliveryTime,
     };
   });
 
@@ -2081,7 +2229,8 @@ const getCowPregnantReport = async ({
     date: referenceDateStr,
     displayDate: formatDisplayDateDDMMYYYY(referenceDateStr),
     filters: {
-      type: resolvedType,
+      isMilking: normalizedMilking,
+      isPregnant: normalizedPregnant,
       shed: resolvedShed,
     },
     totalCows: rows.length,
@@ -2106,12 +2255,7 @@ const exportCowPregnantReportExcel = async (params = {}) => {
     pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true },
   });
 
-  const titleParts = [gaushalaName || 'Gaushala_Ayushka'];
-  if (filters?.type?.typeName) {
-    titleParts.push(filters.type.typeName);
-  } else {
-    titleParts.push('Pregnant Cattle List');
-  }
+  const titleParts = [gaushalaName || 'Gaushala_Ayushka', 'Pregnant Cattle List'];
   if (filters?.shed?.shedNumber) {
     titleParts.push(`Shed ${filters.shed.shedNumber}`);
   }
@@ -2227,6 +2371,564 @@ const exportCowPregnantReportExcel = async (params = {}) => {
   return await workbook.xlsx.writeBuffer();
 };
 
+/**
+ * Shared helper for female cow reproduction reports (delivery, abortion, combined).
+ * Does not alter existing getCowPregnantReport behavior.
+ */
+const fetchFemaleCowsContext = async ({
+  gaushalaId,
+  cowId = null,
+  isMilking,
+  isPregnant,
+  shedId = null,
+  shedNumber = null,
+  date = null,
+} = {}) => {
+  if (!gaushalaId || !mongoose.Types.ObjectId.isValid(gaushalaId)) {
+    throw new AppError('Valid gaushalaId is required', 400);
+  }
+  if (cowId && !mongoose.Types.ObjectId.isValid(cowId)) {
+    throw new AppError('Invalid cowId format', 400);
+  }
+  const normalizedMilking = parseRequiredFilterFlag(isMilking, 'isMilking');
+  const normalizedPregnant = parseRequiredFilterFlag(isPregnant, 'isPregnant');
+
+  const referenceDateStr =
+    date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
+      ? date.trim()
+      : getTodayDateString();
+
+  const referenceDate = new Date(`${referenceDateStr}T00:00:00.000Z`);
+
+  const gaushala = await Gaushala.findById(gaushalaId).select('gaushalaName').lean();
+  if (!gaushala) {
+    throw new AppError('Gaushala not found', 404);
+  }
+
+  let effectiveShedId = shedId && mongoose.Types.ObjectId.isValid(shedId) ? shedId : null;
+  let resolvedShed = null;
+  let shedNotFound = false;
+
+  if (shedNumber && typeof shedNumber === 'string' && shedNumber.trim()) {
+    const shedFilter = {
+      gaushalaId,
+      shedNumber: new RegExp(`^${escapeRegex(shedNumber.trim())}$`, 'i'),
+    };
+    if (effectiveShedId) {
+      shedFilter._id = effectiveShedId;
+    }
+    resolvedShed = await Shed.findOne(shedFilter).select('_id shedName shedNumber').lean();
+    if (!resolvedShed) {
+      shedNotFound = true;
+    } else {
+      effectiveShedId = resolvedShed._id.toString();
+    }
+  } else if (effectiveShedId) {
+    resolvedShed = await Shed.findOne({ _id: effectiveShedId, gaushalaId })
+      .select('_id shedName shedNumber')
+      .lean();
+    if (!resolvedShed) {
+      shedNotFound = true;
+    }
+  }
+
+  const baseMeta = {
+    gaushalaId,
+    gaushalaName: gaushala.gaushalaName || '',
+    date: referenceDateStr,
+    displayDate: formatDisplayDateDDMMYYYY(referenceDateStr),
+    referenceDate,
+    filters: {
+      isMilking: normalizedMilking,
+      isPregnant: normalizedPregnant,
+      shed: resolvedShed,
+    },
+  };
+
+  if (shedNotFound) {
+    return { ...baseMeta, cows: [], notFound: true };
+  }
+
+  const cowQuery = {
+    gaushala_id: gaushalaId,
+    isFemale: true,
+    isDelete: { $ne: true },
+    isDied: { $ne: true },
+  };
+  if (cowId) cowQuery._id = cowId;
+  if (effectiveShedId) cowQuery.shed_id = effectiveShedId;
+  applyMilkingPregnantFilters(cowQuery, {
+    isMilking: normalizedMilking,
+    isPregnant: normalizedPregnant,
+  });
+
+  const cows = await Cow.find(cowQuery)
+    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant')
+    .populate('type', 'typeName')
+    .populate('shed_id', 'shedName shedNumber')
+    .lean();
+
+  cows.sort((a, b) =>
+    (a.tag_id || '').localeCompare(b.tag_id || '', undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    }),
+  );
+
+  return { ...baseMeta, cows, notFound: false };
+};
+
+/**
+ * Group report rows by shed consistently
+ */
+const groupReportRowsByShed = (rows) => {
+  const shedGroupMap = new Map();
+  for (const row of rows) {
+    const key = row.shed?._id ? row.shed._id.toString() : 'unassigned';
+    if (!shedGroupMap.has(key)) {
+      shedGroupMap.set(key, {
+        shedId: row.shed?._id || null,
+        shedName: row.shed?.shedName || 'Unassigned',
+        shedNumber: row.shed?.shedNumber || '',
+        rows: [],
+      });
+    }
+    shedGroupMap.get(key).rows.push(row);
+  }
+
+  return Array.from(shedGroupMap.values())
+    .sort((a, b) => {
+      if (!a.shedId && b.shedId) return 1;
+      if (a.shedId && !b.shedId) return -1;
+      return (a.shedNumber || a.shedName).localeCompare(
+        b.shedNumber || b.shedName,
+        undefined,
+        { numeric: true, sensitivity: 'base' },
+      );
+    })
+    .map((group) => ({
+      ...group,
+      totalCows: group.rows.length,
+      rows: group.rows.map((r, idx) => ({ slNo: idx + 1, ...r })),
+    }));
+};
+
+/**
+ * Format basic cow fields for reproduction reports
+ */
+const formatCowBaseInfo = (cow) => ({
+  cowId: cow._id,
+  tag_id: cow.tag_id || '',
+  cattleId: cow.tag_id || '',
+  calf_name: cow.calf_name || '',
+  type: cow.type
+    ? { _id: cow.type._id, typeName: cow.type.typeName || '' }
+    : null,
+  shed: cow.shed_id
+    ? {
+        _id: cow.shed_id._id,
+        shedName: cow.shed_id.shedName || '',
+        shedNumber: cow.shed_id.shedNumber || '',
+      }
+    : null,
+  breedingStatus: cow.breedingStatus || '',
+});
+
+/**
+ * Get female cow delivery (calving) report
+ */
+const getCowDeliveryReport = async (params = {}) => {
+  const { startDate = null, endDate = null } = params;
+  const ctx = await fetchFemaleCowsContext(params);
+
+  if (ctx.notFound || ctx.cows.length === 0) {
+    return {
+      gaushalaId: ctx.gaushalaId,
+      gaushalaName: ctx.gaushalaName,
+      date: ctx.date,
+      displayDate: ctx.displayDate,
+      filters: ctx.filters,
+      totalCows: 0,
+      totalDeliveries: 0,
+      sheds: [],
+      rows: [],
+    };
+  }
+
+  const cowIds = ctx.cows.map((c) => c._id);
+  const matingQuery = {
+    gaushalaId: ctx.gaushalaId,
+    cowId: { $in: cowIds },
+    isDeleted: false,
+    $or: [
+      { status: 'CALVED' },
+      { actualCalvingDate: { $nin: [null, ''] } },
+    ],
+  };
+
+  // All deliveries are loaded because vetar counts them regardless of the requested dates
+  const isInRange = (day) =>
+    (!startDate || (Boolean(day) && day >= startDate.trim())) &&
+    (!endDate || (Boolean(day) && day <= endDate.trim()));
+
+  const [calvedMatings, calves] = await Promise.all([
+    CowMating.find(matingQuery)
+      .select('cowId matingDate matingType pdDate actualCalvingDate remarks createdAt')
+      .sort({ actualCalvingDate: -1, matingDate: -1, createdAt: -1 })
+      .lean(),
+    Cow.find({
+      dam_id: { $in: cowIds },
+      isDelete: { $ne: true },
+    })
+      .select('dam_id tag_id calf_name dob isFemale isDied remark')
+      .sort({ dob: -1, createdAt: -1 })
+      .lean(),
+  ]);
+
+  const matingsByCow = new Map();
+  for (const m of calvedMatings) {
+    const key = m.cowId.toString();
+    if (!matingsByCow.has(key)) matingsByCow.set(key, []);
+    matingsByCow.get(key).push(m);
+  }
+
+  const calvesByDam = new Map();
+  for (const c of calves) {
+    const key = c.dam_id?.toString();
+    if (!key) continue;
+    if (!calvesByDam.has(key)) calvesByDam.set(key, []);
+    calvesByDam.get(key).push(c);
+  }
+
+  let totalDeliveries = 0;
+  const rawRows = ctx.cows.map((cow) => {
+    const cId = cow._id.toString();
+    const allDeliveries = matingsByCow.get(cId) || [];
+    const allCalves = calvesByDam.get(cId) || [];
+    const cowDeliveries = allDeliveries.filter((m) => isInRange(m.actualCalvingDate));
+    const cowCalves = allCalves.filter((c) => isInRange(parseDateValue(c.dob)));
+
+    const deliveryCount =
+      cowDeliveries.length > 0 ? cowDeliveries.length : cowCalves.length;
+    totalDeliveries += deliveryCount;
+
+    let lastDeliveryDate = cowDeliveries[0]?.actualCalvingDate || '';
+    if (!lastDeliveryDate && cowCalves[0]?.dob) {
+      lastDeliveryDate = cowCalves[0].dob;
+    }
+
+    const deliveryTime = lastDeliveryDate
+      ? calculateDiffYYMMDD(lastDeliveryDate, ctx.referenceDate)
+      : '';
+
+    return {
+      ...formatCowBaseInfo(cow),
+      vetar: allDeliveries.length || allCalves.length,
+      totalDeliveries: deliveryCount,
+      lastDeliveryDate,
+      deliveryTime,
+      deliveries: cowDeliveries.map((m) => ({
+        matingId: m._id,
+        matingDate: m.matingDate || '',
+        matingType: m.matingType || '',
+        pdDate: m.pdDate || '',
+        actualCalvingDate: m.actualCalvingDate || '',
+        remarks: m.remarks || '',
+      })),
+      calves: cowCalves.map((c) => ({
+        calfId: c._id,
+        tag_id: c.tag_id || '',
+        calf_name: c.calf_name || '',
+        dob: c.dob || '',
+        gender: c.isFemale === true ? 'Female' : c.isFemale === false ? 'Male' : '',
+        isDied: Boolean(c.isDied),
+      })),
+    };
+  });
+
+  const rows = rawRows.map((r, idx) => ({ slNo: idx + 1, ...r }));
+  const sheds = groupReportRowsByShed(rawRows);
+
+  return {
+    gaushalaId: ctx.gaushalaId,
+    gaushalaName: ctx.gaushalaName,
+    date: ctx.date,
+    displayDate: ctx.displayDate,
+    filters: ctx.filters,
+    totalCows: rows.length,
+    totalDeliveries,
+    sheds,
+    rows,
+  };
+};
+
+/**
+ * Get female cow abortion report
+ */
+const getCowAbortionReport = async (params = {}) => {
+  const { startDate = null, endDate = null } = params;
+  const ctx = await fetchFemaleCowsContext(params);
+
+  if (ctx.notFound || ctx.cows.length === 0) {
+    return {
+      gaushalaId: ctx.gaushalaId,
+      gaushalaName: ctx.gaushalaName,
+      date: ctx.date,
+      displayDate: ctx.displayDate,
+      filters: ctx.filters,
+      totalCows: 0,
+      totalAbortions: 0,
+      sheds: [],
+      rows: [],
+    };
+  }
+
+  const cowIds = ctx.cows.map((c) => c._id);
+  const matingQuery = {
+    gaushalaId: ctx.gaushalaId,
+    cowId: { $in: cowIds },
+    status: 'ABORTED',
+    isDeleted: false,
+  };
+
+  if (startDate || endDate) {
+    matingQuery.abortionDate = {};
+    if (startDate) matingQuery.abortionDate.$gte = startDate.trim();
+    if (endDate) matingQuery.abortionDate.$lte = endDate.trim();
+  }
+
+  const abortedMatings = await CowMating.find(matingQuery)
+    .select('cowId matingDate matingType pdDate abortionDate abortionReason remarks createdAt')
+    .sort({ abortionDate: -1, matingDate: -1, createdAt: -1 })
+    .lean();
+
+  const matingsByCow = new Map();
+  for (const m of abortedMatings) {
+    const key = m.cowId.toString();
+    if (!matingsByCow.has(key)) matingsByCow.set(key, []);
+    matingsByCow.get(key).push(m);
+  }
+
+  let totalAbortions = 0;
+  const rawRows = ctx.cows.map((cow) => {
+    const cowAbortions = matingsByCow.get(cow._id.toString()) || [];
+    totalAbortions += cowAbortions.length;
+
+    const latest = cowAbortions[0] || null;
+    const lastAbortionDate = latest?.abortionDate || '';
+    const lastAbortionReason = latest?.abortionReason || '';
+
+    return {
+      ...formatCowBaseInfo(cow),
+      totalAbortions: cowAbortions.length,
+      lastAbortionDate,
+      lastAbortionReason,
+      abortions: cowAbortions.map((m) => ({
+        matingId: m._id,
+        matingDate: m.matingDate || '',
+        matingType: m.matingType || '',
+        pdDate: m.pdDate || '',
+        abortionDate: m.abortionDate || '',
+        abortionReason: m.abortionReason || '',
+        remarks: m.remarks || '',
+      })),
+    };
+  });
+
+  const rows = rawRows.map((r, idx) => ({ slNo: idx + 1, ...r }));
+  const sheds = groupReportRowsByShed(rawRows);
+
+  return {
+    gaushalaId: ctx.gaushalaId,
+    gaushalaName: ctx.gaushalaName,
+    date: ctx.date,
+    displayDate: ctx.displayDate,
+    filters: ctx.filters,
+    totalCows: rows.length,
+    totalAbortions,
+    sheds,
+    rows,
+  };
+};
+
+/**
+ * Get combined per-female-cow reproduction report (Pregnancy + Delivery + Abortion)
+ */
+const getCowReproductionReport = async (params = {}) => {
+  const ctx = await fetchFemaleCowsContext(params);
+
+  if (ctx.notFound || ctx.cows.length === 0) {
+    return {
+      gaushalaId: ctx.gaushalaId,
+      gaushalaName: ctx.gaushalaName,
+      date: ctx.date,
+      displayDate: ctx.displayDate,
+      filters: ctx.filters,
+      totalCows: 0,
+      summary: {
+        currentlyPregnant: 0,
+        totalDeliveries: 0,
+        totalAbortions: 0,
+      },
+      sheds: [],
+      rows: [],
+    };
+  }
+
+  const cowIds = ctx.cows.map((c) => c._id);
+  const [matings, calves] = await Promise.all([
+    CowMating.find({
+      gaushalaId: ctx.gaushalaId,
+      cowId: { $in: cowIds },
+      isDeleted: false,
+    })
+      .select(
+        'cowId matingDate matingType status pdResult pdDate pregnancyDate expectedCalvingDate actualCalvingDate abortionDate abortionReason remarks createdAt',
+      )
+      .sort({ matingDate: -1, createdAt: -1 })
+      .lean(),
+    Cow.find({
+      dam_id: { $in: cowIds },
+      isDelete: { $ne: true },
+    })
+      .select('dam_id tag_id calf_name dob isFemale isDied')
+      .sort({ dob: -1, createdAt: -1 })
+      .lean(),
+  ]);
+
+  const matingsByCow = new Map();
+  for (const m of matings) {
+    const key = m.cowId.toString();
+    if (!matingsByCow.has(key)) matingsByCow.set(key, []);
+    matingsByCow.get(key).push(m);
+  }
+
+  const calvesByDam = new Map();
+  for (const c of calves) {
+    const key = c.dam_id?.toString();
+    if (!key) continue;
+    if (!calvesByDam.has(key)) calvesByDam.set(key, []);
+    calvesByDam.get(key).push(c);
+  }
+
+  let currentlyPregnant = 0;
+  let totalDeliveries = 0;
+  let totalAbortions = 0;
+
+  const rawRows = ctx.cows.map((cow) => {
+    const cId = cow._id.toString();
+    const cowMatings = matingsByCow.get(cId) || [];
+    const cowCalves = calvesByDam.get(cId) || [];
+
+    const activePregnancy = cowMatings.find((m) => m.status === 'PREGNANT') || null;
+    if (activePregnancy) currentlyPregnant += 1;
+
+    // Newest first. Direct deliveries have no start date, so they are placed by their end date
+    const getPregnancySortDate = (m) =>
+      getPregnancyStartDate(m) || m.actualCalvingDate || m.abortionDate || '';
+    const pregnancyHistory = cowMatings
+      .filter(
+        (m) =>
+          m.pdResult === 'POSITIVE' ||
+          ['PREGNANT', 'CALVED', 'ABORTED'].includes(m.status),
+      )
+      .sort((a, b) => getPregnancySortDate(b).localeCompare(getPregnancySortDate(a)));
+
+    // Blank when the latest pregnancy has no known start date, rather than showing an older one
+    const lastPregnancyDate = getPregnancyStartDate(activePregnancy || pregnancyHistory[0]);
+
+    const calvedMatings = sortByDateDesc(
+      cowMatings.filter((m) => m.status === 'CALVED' || Boolean(m.actualCalvingDate)),
+      'actualCalvingDate',
+    );
+    const deliveryCount =
+      calvedMatings.length > 0 ? calvedMatings.length : cowCalves.length;
+    totalDeliveries += deliveryCount;
+
+    let lastDeliveryDate = calvedMatings[0]?.actualCalvingDate || '';
+    if (!lastDeliveryDate && cowCalves[0]?.dob) {
+      lastDeliveryDate = cowCalves[0].dob;
+    }
+
+    const abortedMatings = sortByDateDesc(
+      cowMatings.filter((m) => m.status === 'ABORTED'),
+      'abortionDate',
+    );
+    totalAbortions += abortedMatings.length;
+
+    return {
+      ...formatCowBaseInfo(cow),
+      vetar: deliveryCount,
+      pregnancy: {
+        isPregnant: Boolean(activePregnancy),
+        matingId: activePregnancy?._id || null,
+        matingDate: activePregnancy?.matingDate || '',
+        pdDate: activePregnancy?.pdDate || '',
+        expectedCalvingDate: activePregnancy?.expectedCalvingDate || '',
+        pregnancyDate: activePregnancy?.pregnancyDate || '',
+        pregTime: calculateDiffYYMMDD(getPregnancyStartDate(activePregnancy), ctx.referenceDate),
+        lastPregnancyDate,
+        lastPregnancyTime: calculateDiffYYMMDD(lastPregnancyDate, ctx.referenceDate),
+        totalPregnancies: pregnancyHistory.length,
+        history: pregnancyHistory.map((m) => ({
+          matingId: m._id,
+          matingDate: m.matingDate || '',
+          pregnancyDate: m.pregnancyDate || '',
+          pdDate: m.pdDate || '',
+          status: m.status,
+          expectedCalvingDate: m.expectedCalvingDate || '',
+          remarks: m.remarks || '',
+        })),
+      },
+      delivery: {
+        totalDeliveries: deliveryCount,
+        lastDeliveryDate,
+        deliveryTime: lastDeliveryDate
+          ? calculateDiffYYMMDD(lastDeliveryDate, ctx.referenceDate)
+          : '',
+        deliveries: calvedMatings.map((m) => ({
+          matingId: m._id,
+          matingDate: m.matingDate || '',
+          actualCalvingDate: m.actualCalvingDate || '',
+          remarks: m.remarks || '',
+        })),
+      },
+      abortion: {
+        totalAbortions: abortedMatings.length,
+        lastAbortionDate: abortedMatings[0]?.abortionDate || '',
+        lastAbortionReason: abortedMatings[0]?.abortionReason || '',
+        abortions: abortedMatings.map((m) => ({
+          matingId: m._id,
+          matingDate: m.matingDate || '',
+          pdDate: m.pdDate || '',
+          abortionDate: m.abortionDate || '',
+          abortionReason: m.abortionReason || '',
+          remarks: m.remarks || '',
+        })),
+      },
+    };
+  });
+
+  const rows = rawRows.map((r, idx) => ({ slNo: idx + 1, ...r }));
+  const sheds = groupReportRowsByShed(rawRows);
+
+  return {
+    gaushalaId: ctx.gaushalaId,
+    gaushalaName: ctx.gaushalaName,
+    date: ctx.date,
+    displayDate: ctx.displayDate,
+    filters: ctx.filters,
+    totalCows: rows.length,
+    summary: {
+      currentlyPregnant,
+      totalDeliveries,
+      totalAbortions,
+    },
+    sheds,
+    rows,
+  };
+};
+
 module.exports = {
   addCow,
   updateCow,
@@ -2243,5 +2945,8 @@ module.exports = {
   getCowShedHistory,
   getCowPregnantReport,
   exportCowPregnantReportExcel,
+  getCowDeliveryReport,
+  getCowAbortionReport,
+  getCowReproductionReport,
 };
 

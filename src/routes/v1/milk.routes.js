@@ -9,7 +9,6 @@ const {
 } = require('../../validators/milk.validator');
 const checkPermission = require('../../middlewares/checkPermission');
 const uploadExcel = require('../../middlewares/excelUpload');
-const optionalAuth = require('../../middlewares/optionalAuth');
 
 const router = express.Router();
 
@@ -59,7 +58,11 @@ router.post(
 // ==========================================
 
 // Download dynamic Milk Production Excel Import Template (with DB dropdowns)
-router.get('/import-template', optionalAuth, milkController.downloadImportTemplate);
+router.get(
+  '/import-template',
+  checkPermission('MILK_MGMT', 'MILK_PRODUCTION', 'add'),
+  milkController.downloadImportTemplate,
+);
 
 // Upload Excel file to bulk import Milk Production entries
 router.post(

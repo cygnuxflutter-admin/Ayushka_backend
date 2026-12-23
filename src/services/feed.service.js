@@ -4,6 +4,7 @@ const FeedStockTransaction = require('../models/FeedStockTransaction');
 const Gaushala = require('../models/Gaushala');
 const Shed = require('../models/Shed');
 const AppError = require('../utils/AppError');
+const { changeStock, withUndo } = require('../utils/stock');
 
 /**
  * Service to manage Cattle Feed / Fodder (Cow Chara) Stock
@@ -194,6 +195,37 @@ class FeedService {
   }
 
   /**
+   * Change the item stock and write its ledger entry together.
+   * If the ledger entry fails, the stock change is reverted.
+   */
+  async moveStock({ gaushalaId, itemId, delta, action, entry }) {
+    const filter = { _id: itemId, gaushalaId, isDeleted: false };
+    return withUndo(async (onUndo) => {
+      const { doc: item, before, after, ok } = await changeStock(FeedItem, filter, 'currentStock', delta);
+      if (!item) {
+        throw new AppError('Feed item not found in this Gaushala', 404);
+      }
+      if (!ok) {
+        throw new AppError(
+          `Insufficient stock for '${item.itemName}'${action.suffix}. Available: ${before} ${item.unit}, ${action.label}: ${-delta} ${item.unit}`,
+          400,
+        );
+      }
+      onUndo(() => changeStock(FeedItem, { _id: item._id }, 'currentStock', -delta));
+
+      const transaction = await FeedStockTransaction.create({
+        ...entry,
+        gaushalaId,
+        itemId,
+        unit: item.unit,
+        stockBefore: before,
+        stockAfter: after,
+      });
+      return { item, transaction };
+    });
+  }
+
+  /**
    * Record Stock Inward (Purchase or Donation)
    */
   async recordInward(data, user) {
@@ -211,36 +243,23 @@ class FeedService {
       transactionDate,
     } = data;
 
-    const item = await FeedItem.findOne({ _id: itemId, gaushalaId, isDeleted: false });
-    if (!item) {
-      throw new AppError('Feed item not found in this Gaushala', 404);
-    }
-
-    const stockBefore = item.currentStock;
-    const stockAfter = Number((stockBefore + quantity).toFixed(3));
-
-    // Update item stock
-    item.currentStock = stockAfter;
-    await item.save();
-
-    // Create inward transaction ledger record
-    const transaction = await FeedStockTransaction.create({
+    const { item, transaction } = await this.moveStock({
       gaushalaId,
       itemId,
-      type: 'INWARD',
-      reason: reason || 'PURCHASE',
-      quantity,
-      unit: item.unit,
-      ratePerUnit: ratePerUnit || 0,
-      totalAmount: totalAmount || (ratePerUnit || 0) * quantity,
-      supplierOrDonorName: supplierOrDonorName || '',
-      billOrReceiptNo: billOrReceiptNo || '',
-      vehicleNumber: vehicleNumber || '',
-      notes: notes || '',
-      transactionDate: transactionDate || new Date(),
-      stockBefore,
-      stockAfter,
-      recordedBy: user?._id || data.recordedBy,
+      delta: quantity,
+      entry: {
+        type: 'INWARD',
+        reason: reason || 'PURCHASE',
+        quantity,
+        ratePerUnit: ratePerUnit || 0,
+        totalAmount: totalAmount || (ratePerUnit || 0) * quantity,
+        supplierOrDonorName: supplierOrDonorName || '',
+        billOrReceiptNo: billOrReceiptNo || '',
+        vehicleNumber: vehicleNumber || '',
+        notes: notes || '',
+        transactionDate: transactionDate || new Date(),
+        recordedBy: user?._id || data.recordedBy,
+      },
     });
 
     return {
@@ -263,18 +282,6 @@ class FeedService {
   async recordOutward(data, user) {
     const { gaushalaId, itemId, quantity, reason, shedId, notes, transactionDate } = data;
 
-    const item = await FeedItem.findOne({ _id: itemId, gaushalaId, isDeleted: false });
-    if (!item) {
-      throw new AppError('Feed item not found in this Gaushala', 404);
-    }
-
-    if (item.currentStock < quantity) {
-      throw new AppError(
-        `Insufficient stock for '${item.itemName}'. Available: ${item.currentStock} ${item.unit}, Requested: ${quantity} ${item.unit}`,
-        400,
-      );
-    }
-
     // Verify shed if provided
     if (shedId) {
       const shed = await Shed.findOne({ _id: shedId, gaushalaId });
@@ -283,26 +290,20 @@ class FeedService {
       }
     }
 
-    const stockBefore = item.currentStock;
-    const stockAfter = Number((stockBefore - quantity).toFixed(3));
-
-    item.currentStock = stockAfter;
-    await item.save();
-
-    // Create outward transaction ledger record
-    const transaction = await FeedStockTransaction.create({
+    const { item, transaction } = await this.moveStock({
       gaushalaId,
       itemId,
-      type: 'OUTWARD',
-      reason: reason || 'DAILY_FEEDING',
-      quantity,
-      unit: item.unit,
-      shedId: shedId || null,
-      notes: notes || '',
-      transactionDate: transactionDate || new Date(),
-      stockBefore,
-      stockAfter,
-      recordedBy: user?._id || data.recordedBy,
+      delta: -quantity,
+      action: { suffix: '', label: 'Requested' },
+      entry: {
+        type: 'OUTWARD',
+        reason: reason || 'DAILY_FEEDING',
+        quantity,
+        shedId: shedId || null,
+        notes: notes || '',
+        transactionDate: transactionDate || new Date(),
+        recordedBy: user?._id || data.recordedBy,
+      },
     });
 
     const isLowStock = item.currentStock <= item.minStockAlert;
@@ -332,41 +333,22 @@ class FeedService {
   async recordAdjustment(data, user) {
     const { gaushalaId, itemId, type, reason, quantity, notes, transactionDate } = data;
 
-    const item = await FeedItem.findOne({ _id: itemId, gaushalaId, isDeleted: false });
-    if (!item) {
-      throw new AppError('Feed item not found in this Gaushala', 404);
-    }
-
     const txType = type || 'WASTAGE';
     const isDeduction = txType === 'WASTAGE' || data.adjustmentMode === 'SUBTRACT' || !data.adjustmentMode;
 
-    if (isDeduction && item.currentStock < quantity) {
-      throw new AppError(
-        `Insufficient stock for '${item.itemName}' adjustment. Available: ${item.currentStock} ${item.unit}, Deduction: ${quantity} ${item.unit}`,
-        400,
-      );
-    }
-
-    const stockBefore = item.currentStock;
-    const stockAfter = isDeduction
-      ? Number((stockBefore - quantity).toFixed(3))
-      : Number((stockBefore + quantity).toFixed(3));
-
-    item.currentStock = stockAfter;
-    await item.save();
-
-    const transaction = await FeedStockTransaction.create({
+    const { item, transaction } = await this.moveStock({
       gaushalaId,
       itemId,
-      type: txType,
-      reason: reason || (txType === 'WASTAGE' ? 'DAMAGED_EXPIRED' : 'STOCK_AUDIT'),
-      quantity,
-      unit: item.unit,
-      notes: notes || '',
-      transactionDate: transactionDate || new Date(),
-      stockBefore,
-      stockAfter,
-      recordedBy: user?._id || data.recordedBy,
+      delta: isDeduction ? -quantity : quantity,
+      action: { suffix: ' adjustment', label: 'Deduction' },
+      entry: {
+        type: txType,
+        reason: reason || (txType === 'WASTAGE' ? 'DAMAGED_EXPIRED' : 'STOCK_AUDIT'),
+        quantity,
+        notes: notes || '',
+        transactionDate: transactionDate || new Date(),
+        recordedBy: user?._id || data.recordedBy,
+      },
     });
 
     return {

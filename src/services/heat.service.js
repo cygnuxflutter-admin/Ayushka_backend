@@ -4,6 +4,7 @@ const CowMating = require('../models/CowMating');
 const Cow = require('../models/cow.model');
 const Notification = require('../models/Notification');
 const AppError = require('../utils/AppError');
+const { getTodayDateString } = require('../utils/date');
 
 class HeatService {
   /**
@@ -21,7 +22,7 @@ class HeatService {
    * Helper to format current date as YYYY-MM-DD
    */
   getTodayDateString() {
-    return new Date().toISOString().split('T')[0];
+    return getTodayDateString();
   }
 
   /**

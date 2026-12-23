@@ -20,21 +20,25 @@ const storage = multer.diskStorage({
   },
 });
 
-const fileFilter = (req, file, cb) => {
-  const allowedMimeTypes = [
-    'image/jpeg',
-    'image/png',
-    'image/jpg',
-    'image/webp',
-    'image/gif',
-    'image/svg+xml',
-    'application/pdf',
-  ];
+// Allowed types with their valid extensions. SVG is excluded because it can run scripts.
+const ALLOWED_FILE_TYPES = {
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/jpg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/webp': ['.webp'],
+  'image/gif': ['.gif'],
+  'application/pdf': ['.pdf'],
+};
 
-  if (allowedMimeTypes.includes(file.mimetype.toLowerCase())) {
+const fileFilter = (req, file, cb) => {
+  const ext = path.extname(file.originalname).toLowerCase();
+  const allowedExtensions = ALLOWED_FILE_TYPES[file.mimetype.toLowerCase()];
+
+  // The MIME type comes from the client, so the extension must match it too
+  if (allowedExtensions?.includes(ext)) {
     cb(null, true);
   } else {
-    cb(new AppError('Invalid file type. Only images and PDF files are allowed', 400), false);
+    cb(new AppError('Invalid file type. Only JPG, PNG, WEBP, GIF and PDF files are allowed', 400), false);
   }
 };
 

@@ -14,7 +14,7 @@ const optionalAuth = async (req, res, next) => {
 
     if (scheme?.toLowerCase() === 'bearer' && token && env.jwtSecret) {
       const claims = jwt.verify(token, env.jwtSecret);
-      if (typeof claims.userId === 'string' && mongoose.isValidObjectId(claims.userId)) {
+      if (claims.type !== 'refresh' && typeof claims.userId === 'string' && mongoose.isValidObjectId(claims.userId)) {
         const user = await User.findOne({
           _id: claims.userId,
           isDeleted: false,

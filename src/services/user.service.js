@@ -4,7 +4,16 @@ const Gaushala = require('../models/Gaushala');
 const Role = require('../models/Role');
 const AppError = require('../utils/AppError');
 const { assignDefaultPermissions } = require('./module.service');
-const { isAdminOrSuperAdmin, isSuperAdmin, isAdmin } = require('../utils/roles');
+const { isAdminOrSuperAdmin, isSuperAdmin, isAdmin, assertGaushalaAccess } = require('../utils/roles');
+
+/**
+ * Only Admin / Superadmin may assign the Admin role or manage Admin accounts.
+ */
+const assertCanManageRole = (requester, role) => {
+  if (requester && !isAdminOrSuperAdmin(requester) && isAdminOrSuperAdmin(role)) {
+    throw new AppError('Access denied: Only an Admin can manage Admin users', 403);
+  }
+};
 
 /**
  * Add a new user to the database.
@@ -36,6 +45,7 @@ const addUser = async (userData, requester = null) => {
   if (requester && !isSuperAdmin(requester) && isSuperAdmin(role)) {
     throw new AppError('Access denied: You cannot assign Superadmin role', 403);
   }
+  assertCanManageRole(requester, role);
 
   // 3. Check for unique non-deleted email
   const existingEmail = await User.findOne({
@@ -95,6 +105,7 @@ const updateUser = async (userId, updateData, requester = null) => {
     if (targetRole && isSuperAdmin(targetRole)) {
       throw new AppError('Access denied: You cannot update a Superadmin user', 403);
     }
+    assertCanManageRole(requester, targetRole);
   }
 
   if (requester && !isSuperAdmin(requester) && requester.gaushalaId) {
@@ -104,6 +115,11 @@ const updateUser = async (userId, updateData, requester = null) => {
       const roleLabel = isAdmin(requester) ? 'Admin' : 'User';
       throw new AppError(`Access denied: ${roleLabel} can only update users within their assigned gaushala`, 403);
     }
+  }
+
+  // Non-admins must use change-password, which verifies the old password
+  if (updateData.password && requester && !isAdminOrSuperAdmin(requester)) {
+    throw new AppError('Access denied: Use change password to update a password', 403);
   }
 
   // 2. If gaushalaId is being updated, verify it exists
@@ -123,6 +139,7 @@ const updateUser = async (userId, updateData, requester = null) => {
     if (requester && !isSuperAdmin(requester) && isSuperAdmin(role)) {
       throw new AppError('Access denied: You cannot assign Superadmin role', 403);
     }
+    assertCanManageRole(requester, role);
   }
 
   // 4. If emailId is being updated, verify uniqueness among other active users
@@ -269,6 +286,7 @@ const toggleUserStatus = async (userId, explicitActiveStatus, requester = null) 
     if (targetRole && isSuperAdmin(targetRole)) {
       throw new AppError('Access denied: You cannot modify a Superadmin user', 403);
     }
+    assertCanManageRole(requester, targetRole);
   }
 
   if (requester && !isSuperAdmin(requester) && requester.gaushalaId) {
@@ -320,6 +338,7 @@ const deleteUser = async (userId, deletedBy, requester = null) => {
     if (targetRole && isSuperAdmin(targetRole)) {
       throw new AppError('Access denied: You cannot delete a Superadmin user', 403);
     }
+    assertCanManageRole(requester, targetRole);
   }
 
   if (requester && !isSuperAdmin(requester) && requester.gaushalaId) {
@@ -413,6 +432,11 @@ const forgotPassword = async ({
         throw new AppError('Access denied: You cannot change a Superadmin\'s password', 403);
       }
     }
+    assertGaushalaAccess(
+      requester,
+      user.gaushalaId,
+      'Access denied: Admin can only change passwords within their assigned gaushala',
+    );
   } else {
     // Non-admin user or unauthenticated user: oldPassword is required
     if (!oldPassword || typeof oldPassword !== 'string') {

@@ -4,6 +4,7 @@ const CowHeat = require('../models/CowHeat');
 const Cow = require('../models/cow.model');
 const Notification = require('../models/Notification');
 const AppError = require('../utils/AppError');
+const { getTodayDateString } = require('../utils/date');
 
 class MatingService {
   /**
@@ -21,7 +22,31 @@ class MatingService {
    * Helper to format current date as YYYY-MM-DD
    */
   getTodayDateString() {
-    return new Date().toISOString().split('T')[0];
+    return getTodayDateString();
+  }
+
+  /**
+   * Matings of a cow still waiting for a pregnancy check, newest first
+   */
+  getPendingMatings(gaushalaId, cowId) {
+    return CowMating.find({ gaushalaId, cowId, status: 'PENDING_PD', isDeleted: false }).sort({
+      matingDate: -1,
+      createdAt: -1,
+    });
+  }
+
+  /**
+   * Close pending matings that did not lead to the recorded pregnancy or delivery,
+   * so they no longer show up as due for a pregnancy check
+   */
+  async closePendingMatings(matings, note) {
+    for (const mating of matings) {
+      mating.status = 'FAILED';
+      mating.pdResult = 'NEGATIVE';
+      mating.isRepeatBreederAlert = false;
+      mating.remarks = mating.remarks ? `${mating.remarks}; ${note}` : note;
+      await mating.save();
+    }
   }
 
   /**
@@ -206,6 +231,7 @@ class MatingService {
 
       if (cow) {
         cow.breedingStatus = 'PREGNANT';
+        cow.isPregnant = true;
         await cow.save();
       }
 
@@ -230,6 +256,7 @@ class MatingService {
 
       if (cow) {
         cow.breedingStatus = 'OPEN';
+        cow.isPregnant = false;
         await cow.save();
       }
 
@@ -295,7 +322,73 @@ class MatingService {
     const cow = await Cow.findById(mating.cowId);
     if (cow) {
       cow.breedingStatus = 'CALVED';
+      cow.isPregnant = false;
       await cow.save();
+    }
+
+    return CowMating.findById(mating._id)
+      .populate('cow', 'tag_id calf_name shed_id avatarUrl isFemale breedingStatus')
+      .populate('heat', 'heatDate heatStage status')
+      .populate('bull', 'tag_id calf_name')
+      .populate('semenBreed', 'breedName')
+      .populate('inseminatorWorker', 'name employeeId mobileNumber')
+      .populate('addedByUser', 'name username');
+  }
+
+  /**
+   * Record abortion event for a mating / pregnancy
+   */
+  async recordAbortion(id, abortionData, user) {
+    if (!id || !mongoose.isValidObjectId(id)) {
+      throw new AppError('Valid mating record ID is required', 400);
+    }
+
+    const mating = await CowMating.findOne({ _id: id, isDeleted: false });
+    if (!mating) {
+      throw new AppError('Mating record not found', 404);
+    }
+    if (mating.status === 'CALVED') {
+      throw new AppError('Cannot record abortion: Mating is already marked as CALVED', 400);
+    }
+    if (mating.status === 'ABORTED') {
+      throw new AppError('Abortion is already recorded for this mating', 400);
+    }
+    if (mating.status === 'FAILED') {
+      throw new AppError('Cannot record abortion: this mating did not result in a pregnancy', 400);
+    }
+
+    const { abortionDate, abortionReason = '', remarks = '' } = abortionData || {};
+    const eventDate = (abortionDate && /^\d{4}-\d{2}-\d{2}$/.test(abortionDate.trim()))
+      ? abortionDate.trim()
+      : this.getTodayDateString();
+
+    mating.abortionDate = eventDate;
+    mating.abortionReason = (abortionReason || '').trim();
+    mating.status = 'ABORTED';
+    mating.expectedCalvingDate = null;
+    if (remarks) {
+      mating.remarks = `${mating.remarks ? mating.remarks + '; ' : ''}${remarks.trim()}`;
+    }
+    await mating.save();
+
+    const cow = await Cow.findById(mating.cowId);
+    if (cow) {
+      cow.breedingStatus = 'OPEN';
+      cow.isPregnant = false;
+      await cow.save();
+
+      const cowTag = cow.tag_id || 'N/A';
+      await Notification.create({
+        gaushalaId: mating.gaushalaId,
+        cowId: cow._id,
+        matingId: mating._id,
+        title: `Abortion Recorded: Cow #${cowTag}`,
+        message: `Cow #${cowTag} had an abortion recorded on ${eventDate}.${mating.abortionReason ? ` Reason: ${mating.abortionReason}` : ''}`,
+        type: 'MATING_ALERT',
+        isRead: false,
+      }).catch((err) => {
+        console.error('Failed to create abortion notification:', err);
+      });
     }
 
     return CowMating.findById(mating._id)
@@ -538,6 +631,233 @@ class MatingService {
     })
       .populate('cow', 'tag_id calf_name shed_id avatarUrl breedingStatus')
       .sort({ expectedPDDate: 1 });
+  }
+
+  /**
+   * Record pregnancy directly without prior heat or mating entry
+   */
+  async recordDirectPregnancy(data, user) {
+    const {
+      gaushalaId,
+      cowId,
+      pregnancyDate = null,
+      expectedCalvingDate = null,
+      pregnancyMonths = null,
+      pdPerformedBy = '',
+      remarks = '',
+    } = data;
+
+    if (!gaushalaId || !mongoose.isValidObjectId(gaushalaId)) {
+      throw new AppError('Valid gaushalaId is required', 400);
+    }
+    if (!cowId || !mongoose.isValidObjectId(cowId)) {
+      throw new AppError('Valid cowId is required', 400);
+    }
+
+    const cow = await Cow.findOne({
+      _id: cowId,
+      gaushala_id: gaushalaId,
+      isDelete: false,
+    });
+
+    if (!cow) {
+      throw new AppError('Cow not found in this gaushala or has been deleted', 404);
+    }
+    if (cow.isDied) {
+      throw new AppError('Cannot record pregnancy: Cow is recorded as deceased', 400);
+    }
+    if (cow.isFemale === false) {
+      throw new AppError('Pregnancy can only be recorded for female cows', 400);
+    }
+
+    const existingActivePregnancy = await CowMating.findOne({
+      gaushalaId,
+      cowId,
+      status: 'PREGNANT',
+      isDeleted: false,
+    });
+    if (existingActivePregnancy) {
+      throw new AppError('Cow already has an active pregnancy record', 400);
+    }
+
+    const today = this.getTodayDateString();
+    let effectivePregDate = pregnancyDate ? pregnancyDate.trim() : '';
+    if (!effectivePregDate && pregnancyMonths !== null && pregnancyMonths !== undefined) {
+      effectivePregDate = this.addDays(today, -Math.round(Number(pregnancyMonths) * 30));
+    }
+    if (!effectivePregDate) {
+      effectivePregDate = today;
+    }
+
+    // If a pending mating fits this pregnancy, confirm it instead of adding a second record.
+    // The given date may be approximate or the check-up date, so allow some distance.
+    const hasPregnancyDate = effectivePregDate !== today || Boolean(pregnancyDate);
+    const earliestMating = this.addDays(effectivePregDate, hasPregnancyDate ? -75 : -282);
+    const latestMating = this.addDays(effectivePregDate, 30);
+    const pendingMatings = await this.getPendingMatings(gaushalaId, cowId);
+    const linkedMating = pendingMatings.find(
+      (m) => m.matingDate && m.matingDate >= earliestMating && m.matingDate <= latestMating,
+    );
+    if (linkedMating && !hasPregnancyDate) {
+      effectivePregDate = linkedMating.matingDate;
+    }
+
+    const effectiveExpectedCalvingDate = expectedCalvingDate
+      ? expectedCalvingDate.trim()
+      : this.addDays(effectivePregDate, 282);
+
+    const pregnancyFields = {
+      status: 'PREGNANT',
+      pdResult: 'POSITIVE',
+      pdDate: pregnancyDate ? pregnancyDate.trim() : today,
+      pregnancyDate: effectivePregDate,
+      pdPerformedBy: (pdPerformedBy || '').trim(),
+      expectedCalvingDate: effectiveExpectedCalvingDate,
+    };
+
+    let record;
+    if (linkedMating) {
+      record = linkedMating;
+      record.set(pregnancyFields);
+      if (remarks) {
+        record.remarks = `${record.remarks ? record.remarks + '; ' : ''}${remarks.trim()}`;
+      }
+      await record.save();
+    } else {
+      record = await CowMating.create({
+        gaushalaId,
+        cowId,
+        heatId: null,
+        matingDate: '',
+        matingType: 'DIRECT',
+        entrySource: 'DIRECT_PREGNANCY',
+        ...pregnancyFields,
+        remarks: (remarks || '').trim(),
+        addedBy: user?._id || null,
+      });
+    }
+    await this.closePendingMatings(
+      pendingMatings.filter((m) => m !== linkedMating),
+      'Closed: pregnancy recorded separately',
+    );
+
+    cow.breedingStatus = 'PREGNANT';
+    cow.isPregnant = true;
+    await cow.save();
+
+    const cowTag = cow.tag_id || 'N/A';
+    await Notification.create({
+      gaushalaId,
+      cowId: cow._id,
+      matingId: record._id,
+      title: `Pregnancy Recorded: Cow #${cowTag}`,
+      message: `Cow #${cowTag} has been marked pregnant! Expected calving date: ${effectiveExpectedCalvingDate}.`,
+      type: 'MATING_ALERT',
+      isRead: false,
+    }).catch((err) => {
+      console.error('Failed to create direct pregnancy notification:', err);
+    });
+
+    return CowMating.findById(record._id)
+      .populate('cow', 'tag_id calf_name shed_id avatarUrl isFemale breedingStatus')
+      .populate('addedByUser', 'name username');
+  }
+
+  /**
+   * Record calving / delivery directly without prior heat or mating entry
+   * (If an active PREGNANT record exists, marks it CALVED; otherwise creates a direct CALVED record)
+   */
+  async recordDirectCalving(data, user) {
+    const {
+      gaushalaId,
+      cowId,
+      actualCalvingDate = null,
+      remarks = '',
+    } = data;
+
+    if (!gaushalaId || !mongoose.isValidObjectId(gaushalaId)) {
+      throw new AppError('Valid gaushalaId is required', 400);
+    }
+    if (!cowId || !mongoose.isValidObjectId(cowId)) {
+      throw new AppError('Valid cowId is required', 400);
+    }
+
+    const cow = await Cow.findOne({
+      _id: cowId,
+      gaushala_id: gaushalaId,
+      isDelete: false,
+    });
+
+    if (!cow) {
+      throw new AppError('Cow not found in this gaushala or has been deleted', 404);
+    }
+    if (cow.isDied) {
+      throw new AppError('Cannot record delivery: Cow is recorded as deceased', 400);
+    }
+    if (cow.isFemale === false) {
+      throw new AppError('Delivery can only be recorded for female cows', 400);
+    }
+
+    const deliveryDate =
+      actualCalvingDate && /^\d{4}-\d{2}-\d{2}$/.test(actualCalvingDate.trim())
+        ? actualCalvingDate.trim()
+        : this.getTodayDateString();
+
+    let record = await CowMating.findOne({
+      gaushalaId,
+      cowId,
+      status: 'PREGNANT',
+      isDeleted: false,
+    }).sort({ createdAt: -1 });
+
+    // Matings after the delivery date belong to the next cycle and stay pending
+    const pendingMatings = (await this.getPendingMatings(gaushalaId, cowId)).filter(
+      (m) => !m.matingDate || m.matingDate <= deliveryDate,
+    );
+    if (!record) {
+      // A pending mating 240-310 days before the delivery is the one that led to it
+      const earliestMating = this.addDays(deliveryDate, -310);
+      const latestMating = this.addDays(deliveryDate, -240);
+      record = pendingMatings.find(
+        (m) => m.matingDate && m.matingDate >= earliestMating && m.matingDate <= latestMating,
+      );
+      if (record) record.pdResult = 'POSITIVE';
+    }
+
+    if (record) {
+      record.actualCalvingDate = deliveryDate;
+      record.status = 'CALVED';
+      if (remarks) {
+        record.remarks = `${record.remarks ? record.remarks + '; ' : ''}${remarks.trim()}`;
+      }
+      await record.save();
+    } else {
+      record = await CowMating.create({
+        gaushalaId,
+        cowId,
+        heatId: null,
+        matingDate: '',
+        matingType: 'DIRECT',
+        entrySource: 'DIRECT_DELIVERY',
+        status: 'CALVED',
+        pdResult: 'POSITIVE',
+        actualCalvingDate: deliveryDate,
+        remarks: (remarks || '').trim(),
+        addedBy: user?._id || null,
+      });
+    }
+    await this.closePendingMatings(
+      pendingMatings.filter((m) => m !== record),
+      'Closed: delivery recorded separately',
+    );
+
+    cow.breedingStatus = 'CALVED';
+    cow.isPregnant = false;
+    await cow.save();
+
+    return CowMating.findById(record._id)
+      .populate('cow', 'tag_id calf_name shed_id avatarUrl isFemale breedingStatus')
+      .populate('addedByUser', 'name username');
   }
 }
 

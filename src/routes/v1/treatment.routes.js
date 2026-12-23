@@ -7,6 +7,8 @@ const {
   validateUpdateStatus,
 } = require('../../validators/treatment.validator');
 const checkPermission = require('../../middlewares/checkPermission');
+const requireRecordAccess = require('../../middlewares/requireRecordAccess');
+const CowTreatment = require('../../models/CowTreatment');
 
 const router = express.Router();
 
@@ -43,6 +45,7 @@ router.get(
 router.get(
   '/:id',
   checkPermission('TREATMENT', 'TREATMENT_LIST', 'view'),
+  requireRecordAccess(CowTreatment),
   treatmentController.getTreatmentById,
 );
 
@@ -58,6 +61,7 @@ router.post(
 router.post(
   '/:id/update',
   checkPermission('TREATMENT', 'TREATMENT_LIST', 'edit'),
+  requireRecordAccess(CowTreatment),
   validateUpdateTreatment,
   treatmentController.updateTreatment,
 );
@@ -66,6 +70,7 @@ router.post(
 router.post(
   '/:id/doses/:doseNumber/administer',
   checkPermission('TREATMENT', 'DOSE_SCHEDULE', 'edit'),
+  requireRecordAccess(CowTreatment),
   validateAdministerDose,
   treatmentController.administerDose,
 );
@@ -74,6 +79,7 @@ router.post(
 router.post(
   '/:id/status',
   checkPermission('TREATMENT', 'TREATMENT_LIST', 'edit'),
+  requireRecordAccess(CowTreatment),
   validateUpdateStatus,
   treatmentController.updateStatus,
 );
@@ -82,6 +88,7 @@ router.post(
 router.post(
   '/:id/delete',
   checkPermission('TREATMENT', 'TREATMENT_LIST', 'delete'),
+  requireRecordAccess(CowTreatment),
   treatmentController.deleteTreatment,
 );
 

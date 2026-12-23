@@ -149,18 +149,22 @@ const resolveUserGaushalaId = (req) => {
   const query = req?.query || {};
   const params = req?.params || {};
 
-  const requestedGaushalaId =
-    extractIdString(body.gaushalaId) ||
-    extractIdString(body.gaushala_id) ||
-    extractIdString(params.gaushalaId) ||
-    extractIdString(params.gaushala_id) ||
-    extractIdString(query.gaushalaId) ||
-    extractIdString(query.gaushala_id) ||
-    null;
+  const requestedGaushalaIds = [
+    body.gaushalaId,
+    body.gaushala_id,
+    params.gaushalaId,
+    params.gaushala_id,
+    query.gaushalaId,
+    query.gaushala_id,
+  ]
+    .map(extractIdString)
+    .filter(Boolean);
+  const requestedGaushalaId = requestedGaushalaIds[0] || null;
 
   if (user && !isSuperAdmin(user) && user.gaushalaId) {
     const userGaushalaStr = extractIdString(user.gaushalaId);
-    if (requestedGaushalaId && requestedGaushalaId !== userGaushalaStr) {
+    // Check every supplied ID, so a valid one cannot hide a different one elsewhere
+    if (requestedGaushalaIds.some((id) => id !== userGaushalaStr)) {
       const roleLabel = isAdmin(user) ? 'Admin' : 'User';
       throw new AppError(`Access denied: ${roleLabel} can only access their assigned gaushala`, 403);
     }

@@ -10,9 +10,12 @@ const router = express.Router();
 router.get('/', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCows);
 router.get('/pregnant-report', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCowPregnantReport);
 router.get('/pregnant-report/export-excel', checkPermission('COW', 'COW_LIST', 'view'), cowController.exportCowPregnantReportExcel);
+router.get('/delivery-report', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCowDeliveryReport);
+router.get('/abortion-report', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCowAbortionReport);
+router.get('/reproduction-report', checkPermission('COW', 'COW_LIST', 'view'), cowController.getCowReproductionReport);
 router.get('/export-excel', checkPermission('COW', 'COW_LIST', 'view'), cowController.exportCowsExcel);
 
-router.get('/import-template', cowController.downloadImportTemplate);
+router.get('/import-template', checkPermission('COW', 'COW_LIST', 'add'), cowController.downloadImportTemplate);
 router.post('/upload-excel', checkPermission('COW', 'COW_LIST', 'add'), uploadExcel, cowController.importCows);
 
 // Shed transfer history endpoint
