@@ -17,6 +17,8 @@ const matingService = require('../src/services/mating.service');
 const createCatalogController = require('../src/controllers/catalog.controller');
 const { calculateDiffYYMMDD, parseExcelDate } = require('../src/utils/date');
 const backfillPregnancy = require('../src/scripts/backfillPregnancy');
+const importCowFarmBreeding = require('../src/scripts/importCowFarmBreeding');
+const importCowFarmMilk = require('../src/scripts/importCowFarmMilk');
 
 const id = () => new mongoose.Types.ObjectId().toString();
 const G = id();
@@ -360,9 +362,9 @@ test('direct delivery uses the mating that led to it and leaves later matings pe
 // ---------------------------------------------------------------- Reports
 const report = (name, extra = {}) =>
   cowService[name]({ gaushalaId: G, isMilking: 'all', isPregnant: 'all', date: '2026-12-20', ...extra });
-const reportData = (matings, calves = []) => {
+const reportData = (matings, calves = [], cow = {}) => {
   collection(load('Gaushala'), [{ _id: G, gaushalaName: 'Own' }]);
-  const cows = collection(Cow, [{ tag_id: 'T1', gaushala_id: G, isFemale: true, isDelete: false, isDied: false }]);
+  const cows = collection(Cow, [{ tag_id: 'T1', gaushala_id: G, isFemale: true, isDelete: false, isDied: false, ...cow }]);
   collection(Cow, [cows[0], ...calves.map((c) => ({ isDelete: false, isFemale: false, dam_id: cows[0]._id, ...c }))]);
   collection(CowMating, matings.map((m) => ({ gaushalaId: G, cowId: cows[0]._id, isDeleted: false, matingDate: '', ...m })));
 };
@@ -412,8 +414,8 @@ test('reproduction report gives the last pregnancy date, pregnant now or not', a
 });
 
 test('all three reports give the same vetar (delivery count) for a cow', async () => {
-  const vetar = async (matings) => {
-    reportData(matings);
+  const vetar = async (matings, cow) => {
+    reportData(matings, [], cow);
     const [reproduction, delivery, pregnancy] = [
       await report('getCowReproductionReport'),
       await report('getCowDeliveryReport'),
@@ -431,6 +433,8 @@ test('all three reports give the same vetar (delivery count) for a cow', async (
     [2, 2, 2],
   );
   assert.deepEqual(await vetar([]), [0, 0, 0]);
+  // Undated deliveries from before this system are added
+  assert.deepEqual(await vetar([{ status: 'CALVED', actualCalvingDate: '2024-10-09' }], { previousDeliveries: 2 }), [3, 3, 3]);
 
   // A date range limits the listed deliveries, not the vetar
   reportData([
@@ -466,4 +470,96 @@ test('backfill marks pregnant cows only when asked to save', async () => {
   assert.ok(cows.every((c) => !c.isPregnant));
   assert.equal((await backfillPregnancy({ apply: true })).updated, 1);
   assert.deepEqual(cows.map((c) => Boolean(c.isPregnant)), [true, false, false, false]);
+});
+
+test('old app milk import saves only when asked, and a second run adds nothing', async () => {
+  const cows = collection(Cow, [
+    { tag_id: '1', gaushala_id: G, isDelete: false },
+    { tag_id: '9', gaushala_id: G, isDelete: true },
+  ]);
+  const workers = collection(load('Worker'), [{ name: 'Lala', gaushalaId: G, departmentId: id(), isDelete: false }]);
+  collection(load('BreedType'), [{ breedName: 'Gir' }]);
+  collection(load('Shed'));
+  const milk = collection(load('MilkProduction'), [
+    { gaushalaId: G, cowId: cows[0]._id, date: '2026-12-20', shift: 'morning', quantity: 3 },
+  ]);
+  const cow = (tag, status = 'active') => ({ id: `c${tag}`, tag_number: tag, name: tag, breed: 'Gir', status, birth_date: '2020-05-07', gender: 'female', milking_status: 'milking' });
+  const entry = (tag, worker, date, session, liters) => ({ cow_id: `c${tag}`, worker_id: worker, date, session, liters });
+  const source = {
+    cows: [cow('1'), cow('2', 'deceased'), cow('3'), cow('9')],
+    workers: [
+      { id: 'w1', name: ' lala ', joined_date: '2026-10-29' },
+      { id: 'w2', name: 'Sachin', joined_date: '2026-09-18' },
+      { id: 'w3', name: 'sachin', joined_date: '2026-09-18' },
+    ],
+    milk: [
+      entry('1', 'w1', '2026-12-20', 'morning', 4), // exists with another quantity
+      entry('1', 'w1', '2026-12-20', 'evening', 2.5),
+      entry('2', 'w2', '2026-08-01', 'morning', 1),
+      entry('2', 'w3', '2026-08-01', 'evening', 20),
+      entry('9', 'w1', '2026-08-01', 'evening', 1), // deleted cow
+      entry('1', 'w1', '2026-02-31', 'evening', 1),
+    ],
+  };
+
+  const plan = await importCowFarmMilk(source, { gaushalaId: G });
+  assert.deepEqual([cows.length, workers.length, milk.length], [2, 1, 1]);
+  assert.deepEqual([plan.milk.length, plan.alreadyThere, plan.conflicts.length, plan.rejected.length, plan.high.length], [3, 1, 1, 2, 1]);
+
+  await importCowFarmMilk(source, { gaushalaId: G, apply: true });
+  assert.deepEqual([cows.length, workers.length, milk.length], [3, 2, 4]); // unused cow 3 is not added
+  assert.equal(milk[0].quantity, 3);
+  assert.deepEqual([cows[2].isDied, cows[2].isMilking, workers[1].isActive], [true, false, false]);
+  assert.ok(milk.slice(2).every((m) => same(m.cowId, cows[2]._id) && same(m.workerId, workers[1]._id)));
+  assert.equal(new (load('MilkProduction'))(milk[2]).validateSync(), undefined);
+
+  const again = await importCowFarmMilk(source, { gaushalaId: G, apply: true });
+  assert.deepEqual([again.cows.length, again.workers.length, again.milk.length, milk.length], [0, 0, 0, 4]);
+});
+
+test('old app breeding import keeps existing records and leaves doubtful ones out', async () => {
+  const base = { gaushala_id: G, isFemale: true, isDelete: false, isDied: false, isActive: true, breedingStatus: 'OPEN', isPregnant: false };
+  collection(load('BreedType'), [{ breedName: 'Gir' }]);
+  collection(load('Shed'));
+  const cows = collection(Cow, [
+    { ...base, tag_id: '1' },
+    { ...base, tag_id: '2' },
+    { ...base, tag_id: '3', breedingStatus: 'CALVED' },
+    { ...base, tag_id: '4', isDied: true },
+  ]);
+  const matings = collection(CowMating, [
+    { gaushalaId: G, cowId: cows[2]._id, status: 'CALVED', actualCalvingDate: '2026-12-08' },
+  ], { isDeleted: false });
+  const delivery = (tag_number, birth_date, calving_count = 2) => ({ tag_number, birth_date, calving_count, calf_raw: 'F' });
+  const pregnancy = (tag_number, conception_date, expected_due_date) => ({ tag_number, conception_date, expected_due_date, sire: '382' });
+  const source = {
+    cows: [{ tag_number: '5', name: '5', breed: 'Gir', status: 'active', birth_date: '2020-05-07', gender: 'female', milking_status: 'dry' }],
+    deliveries: [delivery('5', '2026-01-05', 4), delivery('1', '2026-01-10', 3), delivery('2', '2026-02-10'), delivery('3', '2026-06-02'), delivery('4', '2025-06-02'), delivery('99', '2026-01-01')],
+    pregnancies: [
+      pregnancy('1', '2026-10-28', '2027-07-14'), // wrong due date
+      pregnancy('1', '2026-10-07', '2027-07-14'),
+      pregnancy('2', '2026-02-20', '2026-11-27'), // overdue
+      pregnancy('3', '2026-05-01', '2027-02-05'), // delivered since
+      pregnancy('4', '2026-10-01', '2027-07-08'),
+    ],
+  };
+  const options = { gaushalaId: G, today: '2026-12-23' };
+
+  const plan = await importCowFarmBreeding(source, options);
+  assert.deepEqual([matings.length, cows.length, cows[0].isPregnant], [1, 4, false]);
+  assert.deepEqual([plan.cows.length, plan.deliveries.length, plan.pregnancies.length, plan.skipped.length], [1, 4, 1, 6]);
+  assert.equal(plan.pregnancies[0].expectedCalvingDate, '2027-08-06');
+
+  await importCowFarmBreeding(source, { ...options, apply: true });
+  assert.equal(matings.length, 6);
+  assert.deepEqual(cows.map((c) => c.breedingStatus), ['PREGNANT', 'CALVED', 'CALVED', 'CALVED', 'CALVED']);
+  assert.deepEqual(cows.map((c) => Boolean(c.isPregnant)), [true, false, false, false, false]);
+  assert.deepEqual(cows.map((c) => c.previousDeliveries), [2, 1, 1, 1, 3]);
+  assert.ok(matings.slice(1).every((m) => new CowMating(m).validateSync() === undefined));
+
+  // A delivery added later must not change the saved number
+  matings.push({ _id: id(), gaushalaId: G, cowId: cows[1]._id, status: 'CALVED', actualCalvingDate: '2026-12-22', isDeleted: false });
+  const again = await importCowFarmBreeding(source, { ...options, apply: true });
+  assert.deepEqual([again.cows.length, again.deliveries.length, again.pregnancies.length, matings.length], [0, 0, 0, 7]);
+  assert.deepEqual(cows.map((c) => c.previousDeliveries), [2, 1, 1, 1, 3]);
 });

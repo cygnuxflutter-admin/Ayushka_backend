@@ -87,6 +87,13 @@ const schema = new Schema(
       default: null,
     },
 
+    // Deliveries from before this system, known only as a number (no dates)
+    previousDeliveries: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     calf_weight: {
       type: Number,
       default: 0,

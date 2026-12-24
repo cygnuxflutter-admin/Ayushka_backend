@@ -966,6 +966,13 @@ const sortByDateDesc = (records, field) =>
   [...records].sort((a, b) => (b[field] || '').localeCompare(a[field] || ''));
 
 /**
+ * Vetar: how many times a cow has delivered. Counts recorded deliveries (or calves
+ * when no delivery is recorded) plus the undated ones from before this system.
+ */
+const getVetar = (cow, deliveries, calves) =>
+  (deliveries.length || calves.length) + (cow.previousDeliveries || 0);
+
+/**
  * Date a pregnancy started. Direct entries have no mating date.
  */
 const getPregnancyStartDate = (mating) =>
@@ -1174,12 +1181,7 @@ const exportCowsExcel = async ({ gaushalaId = null, user = null, date = null } =
     const age = calculateDiffYYMMDD(cow.dob, referenceDate);
 
     // Calving count (વેતર)
-    let calvingCount = '';
-    if (calvedMatings.length > 0) {
-      calvingCount = calvedMatings.length;
-    } else if (cowCalves.length > 0) {
-      calvingCount = cowCalves.length;
-    }
+    const calvingCount = getVetar(cow, calvedMatings, cowCalves) || '';
 
     // Last delivery date
     let lastDeliveryDate = '';
@@ -2076,7 +2078,7 @@ const getCowPregnantReport = async ({
   });
 
   const cows = await Cow.find(cowQuery)
-    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant')
+    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant previousDeliveries')
     .populate('type', 'typeName')
     .populate('shed_id', 'shedName shedNumber')
     .lean();
@@ -2163,8 +2165,7 @@ const getCowPregnantReport = async ({
       breedingStatus: cow.breedingStatus || '',
       pregDate,
       pregTime,
-      // Vetar: number of recorded deliveries, or of calves when no delivery is recorded
-      vetar: calvedMatings.length || cowCalves.length,
+      vetar: getVetar(cow, calvedMatings, cowCalves),
       totalDeliveries: calvedMatings.length || cowCalves.length,
       lastDeliveryDate,
       lastDeliveryTime,
@@ -2463,7 +2464,7 @@ const fetchFemaleCowsContext = async ({
   });
 
   const cows = await Cow.find(cowQuery)
-    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant')
+    .select('tag_id calf_name type shed_id breedingStatus isMilking isPregnant previousDeliveries')
     .populate('type', 'typeName')
     .populate('shed_id', 'shedName shedNumber')
     .lean();
@@ -2623,7 +2624,7 @@ const getCowDeliveryReport = async (params = {}) => {
 
     return {
       ...formatCowBaseInfo(cow),
-      vetar: allDeliveries.length || allCalves.length,
+      vetar: getVetar(cow, allDeliveries, allCalves),
       totalDeliveries: deliveryCount,
       lastDeliveryDate,
       deliveryTime,
@@ -2858,7 +2859,7 @@ const getCowReproductionReport = async (params = {}) => {
 
     return {
       ...formatCowBaseInfo(cow),
-      vetar: deliveryCount,
+      vetar: getVetar(cow, calvedMatings, cowCalves),
       pregnancy: {
         isPregnant: Boolean(activePregnancy),
         matingId: activePregnancy?._id || null,
